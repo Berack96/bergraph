@@ -4,7 +4,7 @@ use crate::{
     edges::{EdgeView, GraphEdgeStorage, GraphEdgeStorageDirected},
     graph::GraphView,
     vertices::{UnsignedId, VertexId},
-    visits::{MinEntry, RadixHeap, SearchBuffers, VisitError, VisitResult, reconstruct_path_slice},
+    visits::{RadixHeap, SearchBuffers, VisitError, VisitResult, reconstruct_path_slice},
 };
 
 /// Reusable buffers for [`Dijkstra::visit_bidirectional_with`], holding both the forward and
@@ -218,17 +218,16 @@ impl<I: UnsignedId> Dijkstra<I> {
         let mut best_dist = f64::INFINITY;
         let mut meeting: Option<VertexId<I>> = None;
 
-        while let (Some(fwd_top), Some(bwd_top)) =
+        while let (Some(&fwd_top), Some(&bwd_top)) =
             (buffers.forward.heap.peek(), buffers.backward.heap.peek())
         {
-            if fwd_top.priority + bwd_top.priority >= best_dist {
+            if fwd_top.priority() + bwd_top.priority() >= best_dist {
                 break;
             }
-            if fwd_top.priority <= bwd_top.priority {
-                let MinEntry {
-                    priority: distance,
-                    vertex,
-                } = buffers.forward.heap.pop().expect("peeked Some");
+            if fwd_top.key <= bwd_top.key {
+                let entry = buffers.forward.heap.pop().expect("peeked Some");
+                let distance = entry.priority();
+                let vertex = entry.vertex;
                 if distance > buffers.forward.distance_of(vertex) {
                     continue;
                 }
@@ -252,10 +251,9 @@ impl<I: UnsignedId> Dijkstra<I> {
                     }
                 }
             } else {
-                let MinEntry {
-                    priority: distance,
-                    vertex,
-                } = buffers.backward.heap.pop().expect("peeked Some");
+                let entry = buffers.backward.heap.pop().expect("peeked Some");
+                let distance = entry.priority();
+                let vertex = entry.vertex;
                 if distance > buffers.backward.distance_of(vertex) {
                     continue;
                 }
@@ -359,11 +357,9 @@ fn search<
     buffers.prepare(view.id_bound());
     buffers.reach::<TRACK_REACHED>(start, 0.0, None, 0.0);
 
-    while let Some(MinEntry {
-        priority: distance,
-        vertex,
-    }) = buffers.heap.pop()
-    {
+    while let Some(entry) = buffers.heap.pop() {
+        let distance = entry.priority();
+        let vertex = entry.vertex;
         if Some(vertex) == target {
             break;
         }

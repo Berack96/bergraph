@@ -7,7 +7,7 @@ use crate::{
     edges::{EdgeView, GraphEdgeStorage},
     graph::GraphView,
     vertices::{UnsignedId, VertexId},
-    visits::{MinEntry, SearchBuffers, VisitError, VisitResult, reconstruct_path_slice},
+    visits::{SearchBuffers, VisitError, VisitResult, reconstruct_path_slice},
 };
 
 /// Shortest path from a start vertex to `target`, guided by `heuristic`: an estimate of the
@@ -83,7 +83,9 @@ where
         buffers.prepare(view.id_bound());
         buffers.reach::<TRACK_REACHED>(start, 0.0, None, (self.heuristic)(start));
 
-        while let Some(MinEntry { priority, vertex }) = buffers.heap.pop() {
+        while let Some(entry) = buffers.heap.pop() {
+            let priority = entry.priority();
+            let vertex = entry.vertex;
             if vertex == self.target {
                 break;
             }
