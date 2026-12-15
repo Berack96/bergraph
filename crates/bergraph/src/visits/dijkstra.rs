@@ -4,7 +4,7 @@ use crate::{
     edges::{EdgeView, GraphEdgeStorage, GraphEdgeStorageDirected},
     graph::GraphView,
     vertices::{UnsignedId, VertexId},
-    visits::{RadixHeap, SearchBuffers, VisitError, VisitResult, reconstruct_path_slice},
+    visits::{RadixSearchBuffers, SearchBuffers, VisitError, VisitResult, reconstruct_path_slice},
 };
 
 /// Reusable buffers for [`Dijkstra::visit_bidirectional_with`], holding both the forward and
@@ -291,7 +291,7 @@ impl<I: UnsignedId> Dijkstra<I> {
         Ok(Some((path, best_dist)))
     }
 
-    /// Shortest-path tree from `start` using a monotone 65-bucket radix heap instead of a 4-ary
+    /// Shortest-path tree from `start` using a monotone 64-bucket radix heap instead of a 4-ary
     /// comparison heap.
     ///
     /// Opt-in optimization for large graphs with non-negative `f64` edge weights where
@@ -309,34 +309,26 @@ impl<I: UnsignedId> Dijkstra<I> {
         if view.vertex(start).is_none() {
             return Err(VisitError::VertexNotFound);
         }
-        let bound = view.id_bound();
-        let mut distance = vec![f64::INFINITY; bound];
-        let mut previous = vec![None; bound];
-        let mut heap = RadixHeap::new();
+        let mut buffers = RadixSearchBuffers::default();
+        buffers.prepare(view.id_bound());
+        buffers.reach::<false>(start, 0.0, None);
 
-        distance[start.id()] = 0.0;
-        heap.push(0.0, start);
-
-        while let Some((dist, vertex)) = heap.pop() {
-            if dist > distance[vertex.id()] {
+        while let Some((dist, vertex)) = buffers.heap.pop() {
+            if dist > buffers.distance_of(vertex) {
                 continue;
             }
             for edge in view.edges().of(vertex) {
                 let next_distance = dist + cost(&edge);
-                let to = edge.to.id();
-                if to >= distance.len() {
-                    distance.resize(to + 1, f64::INFINITY);
-                    previous.resize(to + 1, None);
-                }
-                if next_distance < distance[to] {
-                    distance[to] = next_distance;
-                    previous[to] = Some(vertex);
-                    heap.push(next_distance, edge.to);
+                if next_distance < buffers.distance_of(edge.to) {
+                    buffers.reach::<false>(edge.to, next_distance, Some(vertex));
                 }
             }
         }
 
-        Ok(ShortestPathTree { distance, previous })
+        Ok(ShortestPathTree {
+            distance: buffers.distance,
+            previous: buffers.previous,
+        })
     }
 }
 
