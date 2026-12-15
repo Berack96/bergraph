@@ -380,15 +380,17 @@ pub(crate) fn reconstruct_path_slice<I: UnsignedId>(
     path
 }
 
-/// 65-bucket monotone radix heap for non-negative `f64` keys.
+/// 64-bucket monotone radix heap for non-negative `f64` keys.
 ///
 /// Exploits the monotonicity of Dijkstra (popped distances never decrease) and the fact that
-/// IEEE-754 bit patterns of non-negative `f64` values preserve numeric order. `push` is O(1)
-/// without sifting; `pop` finds the lowest non-empty bucket in O(1) via a bitmask.
+/// IEEE-754 bit patterns of non-negative `f64` values have sign bit `0` and preserve numeric
+/// order, so `key ^ last` spans at most 63 bits (`0..=63`, fitting a `u64` bitmask). `push` is
+/// O(1) without sifting; `pop` finds the lowest non-empty bucket in O(1) via `trailing_zeros`.
+#[derive(Debug)]
 pub(crate) struct RadixHeap<I: UnsignedId> {
-    buckets: [Vec<(u64, VertexId<I>)>; 65],
+    buckets: [Vec<(u64, VertexId<I>)>; 64],
     scratch: Vec<(u64, VertexId<I>)>,
-    non_empty: u128,
+    non_empty: u64,
     last: u64,
     len: usize,
 }
@@ -402,6 +404,19 @@ impl<I: UnsignedId> RadixHeap<I> {
             last: 0,
             len: 0,
         }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        let mut mask = self.non_empty;
+        while mask != 0 {
+            let idx = mask.trailing_zeros() as usize;
+            self.buckets[idx].clear();
+            mask &= mask - 1;
+        }
+        self.scratch.clear();
+        self.non_empty = 0;
+        self.last = 0;
+        self.len = 0;
     }
 
     #[inline(always)]
@@ -421,12 +436,12 @@ impl<I: UnsignedId> RadixHeap<I> {
             distance.to_bits()
         };
         debug_assert!(
-            key >= self.last,
+            key < (1u64 << 63) && key >= self.last,
             "radix heap requires non-negative, monotonically non-decreasing keys"
         );
         let idx = Self::bucket_index(key, self.last);
         self.buckets[idx].push((key, vertex));
-        self.non_empty |= 1u128 << idx;
+        self.non_empty |= 1u64 << idx;
         self.len += 1;
     }
 
@@ -437,26 +452,113 @@ impl<I: UnsignedId> RadixHeap<I> {
         }
         if self.buckets[0].is_empty() {
             let idx = self.non_empty.trailing_zeros() as usize;
-            self.non_empty &= !(1u128 << idx);
+            self.non_empty &= !(1u64 << idx);
+            if self.buckets[idx].len() == 1 {
+                let (key, vertex) = self.buckets[idx].pop().expect("non-empty bucket");
+                self.last = key;
+                self.len -= 1;
+                return Some((f64::from_bits(key), vertex));
+            }
             std::mem::swap(&mut self.scratch, &mut self.buckets[idx]);
             let mut min_key = u64::MAX;
             for &(key, _) in &self.scratch {
-                if key < min_key {
-                    min_key = key;
-                }
+                min_key = min_key.min(key);
             }
             self.last = min_key;
             for (key, vertex) in self.scratch.drain(..) {
                 let dst = Self::bucket_index(key, min_key);
                 self.buckets[dst].push((key, vertex));
-                self.non_empty |= 1u128 << dst;
+                self.non_empty |= 1u64 << dst;
             }
         }
         self.len -= 1;
         let (key, vertex) = self.buckets[0].pop().expect("bucket 0 is non-empty");
         if self.buckets[0].is_empty() {
-            self.non_empty &= !1u128;
+            self.non_empty &= !1u64;
         }
         Some((f64::from_bits(key), vertex))
+    }
+}
+
+/// Reusable per-vertex arrays and 64-bucket radix heap for radix-based Dijkstra visits,
+/// resetting only the vertices reached by the previous search.
+#[derive(Debug)]
+pub struct RadixSearchBuffers<I: UnsignedId> {
+    distance: Vec<f64>,
+    previous: Vec<Option<VertexId<I>>>,
+    heap: RadixHeap<I>,
+    reached: Vec<VertexId<I>>,
+}
+
+impl<I: UnsignedId> Default for RadixSearchBuffers<I> {
+    fn default() -> Self {
+        Self {
+            distance: Vec::new(),
+            previous: Vec::new(),
+            heap: RadixHeap::new(),
+            reached: Vec::new(),
+        }
+    }
+}
+
+impl<I: UnsignedId> RadixSearchBuffers<I> {
+    pub(crate) fn prepare(&mut self, len: usize) {
+        if !self.reached.is_empty() {
+            if self.reached.len() * 4 >= self.distance.len() {
+                self.distance.fill(f64::INFINITY);
+                self.previous.fill(None);
+                self.reached.clear();
+            } else {
+                for vertex in self.reached.drain(..) {
+                    let idx = vertex.id();
+                    self.distance[idx] = f64::INFINITY;
+                    self.previous[idx] = None;
+                }
+            }
+        }
+        if self.distance.len() < len {
+            self.distance.resize(len, f64::INFINITY);
+            self.previous.resize(len, None);
+        }
+        self.heap.clear();
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn grow_to(&mut self, len: usize) {
+        self.distance.resize(len, f64::INFINITY);
+        self.previous.resize(len, None);
+    }
+
+    #[inline(always)]
+    pub(crate) fn distance_of(&self, vertex: VertexId<I>) -> f64 {
+        self.distance
+            .get(vertex.id())
+            .copied()
+            .unwrap_or(f64::INFINITY)
+    }
+
+    #[inline(always)]
+    pub(crate) fn previous_of(&self, vertex: VertexId<I>) -> Option<VertexId<I>> {
+        self.previous.get(vertex.id()).copied().flatten()
+    }
+
+    #[inline(always)]
+    pub(crate) fn reach<const TRACK_REACHED: bool>(
+        &mut self,
+        vertex: VertexId<I>,
+        distance: f64,
+        previous: Option<VertexId<I>>,
+    ) {
+        let idx = vertex.id();
+        if idx >= self.distance.len() {
+            self.grow_to(idx + 1);
+        }
+        if TRACK_REACHED && self.distance[idx] == f64::INFINITY {
+            self.reached.push(vertex);
+        }
+        self.distance[idx] = distance;
+        self.previous[idx] = previous;
+        self.heap.push(distance, vertex);
     }
 }
