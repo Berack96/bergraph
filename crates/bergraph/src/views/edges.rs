@@ -41,15 +41,22 @@ where
         }
     }
 
+    #[inline]
+    pub(crate) fn accepts_vertex(&self, id: VertexId<S::Id>, vertex: &V) -> bool {
+        (self.filter_vertices)(id, vertex)
+    }
+
     /// Whether `id` names a vertex both present in `vertices` and accepted by
     /// `filter_vertices`: an edge reaching outside this is no more "in the view" than one
     /// `filter_edges` rejects.
+    #[inline]
     pub(crate) fn vertex_in_view(&self, id: VertexId<S::Id>) -> bool {
         self.vertices
             .get(id.id())
             .is_some_and(|v| (self.filter_vertices)(id, v))
     }
 
+    #[inline]
     fn edge_in_view(&self, edge: &EdgeView<'_, S::Edge, S::Id, S::EdgeKey>) -> bool {
         (self.filter_edges)(edge) && self.vertex_in_view(edge.from) && self.vertex_in_view(edge.to)
     }
@@ -79,9 +86,14 @@ where
         &self,
         id: VertexId<S::Id>,
     ) -> impl Iterator<Item = EdgeView<'_, S::Edge, S::Id, S::EdgeKey>> {
-        self.edge_storage
-            .of(id)
-            .filter(|edge| self.edge_in_view(edge))
+        self.vertex_in_view(id)
+            .then(|| {
+                self.edge_storage
+                    .of(id)
+                    .filter(|edge| (self.filter_edges)(edge) && self.vertex_in_view(edge.to))
+            })
+            .into_iter()
+            .flatten()
     }
 
     fn count_of(&self, id: VertexId<S::Id>) -> usize {
@@ -89,10 +101,14 @@ where
     }
 
     fn get(&self, from: &VertexId<S::Id>, to: &VertexId<S::Id>) -> Option<&S::Edge> {
+        if !self.vertex_in_view(*from) || !self.vertex_in_view(*to) {
+            return None;
+        }
         // shortcut: scans `of(from)` (O(V) on `AdjMatrix`) to give the edge filter its key; switch
         // to a keyed `get` on the storage if filtered lookups get hot.
-        self.of(*from)
-            .find(|edge| edge.to == *to)
+        self.edge_storage
+            .of(*from)
+            .find(|edge| edge.to == *to && (self.filter_edges)(edge))
             .map(|edge| edge.data)
     }
 
@@ -111,18 +127,28 @@ where
         &self,
         id: VertexId<S::Id>,
     ) -> impl Iterator<Item = EdgeView<'_, S::Edge, S::Id, S::EdgeKey>> {
-        self.edge_storage
-            .children_of(id)
-            .filter(|edge| self.edge_in_view(edge))
+        self.vertex_in_view(id)
+            .then(|| {
+                self.edge_storage
+                    .children_of(id)
+                    .filter(|edge| (self.filter_edges)(edge) && self.vertex_in_view(edge.to))
+            })
+            .into_iter()
+            .flatten()
     }
 
     fn parents_of(
         &self,
         id: VertexId<S::Id>,
     ) -> impl Iterator<Item = EdgeView<'_, S::Edge, S::Id, S::EdgeKey>> {
-        self.edge_storage
-            .parents_of(id)
-            .filter(|edge| self.edge_in_view(edge))
+        self.vertex_in_view(id)
+            .then(|| {
+                self.edge_storage
+                    .parents_of(id)
+                    .filter(|edge| (self.filter_edges)(edge) && self.vertex_in_view(edge.from))
+            })
+            .into_iter()
+            .flatten()
     }
 
     fn count_incoming(&self, id: VertexId<S::Id>) -> usize {
