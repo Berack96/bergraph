@@ -128,23 +128,24 @@ where
         G: GraphView<V, S>,
     {
         let mut original = Vec::new();
-        let mut local = vec![usize::MAX; view.id_bound()];
+        let mut local: Vec<Option<VertexId<I>>> = vec![None; view.id_bound()];
         for v in view.ids() {
             let idx = v.id();
             if idx >= local.len() {
-                local.resize(idx + 1, usize::MAX);
+                local.resize(idx + 1, None);
             }
-            local[idx] = original.len();
+            let compact = VertexId::new(original.len());
+            local[idx] = Some(compact);
             original.push(v);
         }
         let mut edges = Vec::new();
         for (u, &orig_u) in original.iter().enumerate() {
+            let compact_u = VertexId::new(u);
             for edge in view.edges().of(orig_u) {
-                if edge.to > orig_u {
-                    let v = local[edge.to.id()];
-                    if v != usize::MAX {
-                        edges.push((VertexId::new(u), VertexId::new(v), ()));
-                    }
+                if edge.to > orig_u
+                    && let Some(compact_v) = local[edge.to.id()]
+                {
+                    edges.push((compact_u, compact_v, ()));
                 }
             }
         }
@@ -179,26 +180,32 @@ impl<V, S> Extend<V> for Graph<V, S> {
 }
 
 impl<V: 'static, S: GraphEdgeStorage> GraphView<V, S> for Graph<V, S> {
+    #[inline]
     fn len(&self) -> usize {
         self.vertices.len()
     }
 
+    #[inline]
     fn is_empty(&self) -> bool {
         self.vertices.is_empty()
     }
 
+    #[inline]
     fn vertex(&self, id: VertexId<S::Id>) -> Option<&V> {
         self.vertices.get(id.id())
     }
 
+    #[inline]
     fn edges(&self) -> &S {
         &self.edge_storage
     }
 
+    #[inline]
     fn ids(&self) -> impl Iterator<Item = VertexId<S::Id>> {
         (0..self.vertices.len()).map(VertexId::new)
     }
 
+    #[inline]
     fn id_bound(&self) -> usize {
         self.vertices.len()
     }

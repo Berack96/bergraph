@@ -164,12 +164,14 @@ impl<I: UnsignedId> EdgeId<I> {
 
 // Not derived, for the same reason as `VertexId`'s: ordered by the dense index `id()` returns.
 impl<I: UnsignedId> PartialOrd for EdgeId<I> {
+    #[inline]
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
 impl<I: UnsignedId> Ord for EdgeId<I> {
+    #[inline]
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.0.cmp(&other.0)
     }
