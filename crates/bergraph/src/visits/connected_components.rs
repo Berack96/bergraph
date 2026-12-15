@@ -25,8 +25,9 @@ impl ConnectedComponents {
         &self,
         view: &G,
     ) -> Components<S::Id> {
-        let mut marks = VertexMarks::new(Mark::Unvisited);
+        let mut marks = VertexMarks::with_len(view.id_bound(), Mark::Unvisited);
         let mut components = Vec::new();
+        let mut stack = Vec::new();
 
         for start in view.ids() {
             if *marks.get(start) == Mark::Visited {
@@ -34,7 +35,7 @@ impl ConnectedComponents {
             }
 
             let mut component = Vec::new();
-            let mut stack = vec![start];
+            stack.push(start);
             marks.set(start, Mark::Visited);
 
             while let Some(current) = stack.pop() {
@@ -58,13 +59,14 @@ impl ConnectedComponents {
         &self,
         view: &G,
     ) -> Vec<Option<VertexId<S::Id>>> {
-        let mut labels = VertexMarks::new(None);
+        let mut labels = VertexMarks::with_len(view.id_bound(), None);
+        let mut stack = Vec::new();
 
         for start in view.ids() {
             if labels.get(start).is_some() {
                 continue;
             }
-            let mut stack = vec![start];
+            stack.push(start);
             labels.set(start, Some(start));
             while let Some(current) = stack.pop() {
                 for edge in view.edges().of(current) {
@@ -76,8 +78,6 @@ impl ConnectedComponents {
             }
         }
 
-        let mut labels = labels.marks;
-        labels.resize(view.id_bound(), None);
-        labels
+        labels.marks
     }
 }

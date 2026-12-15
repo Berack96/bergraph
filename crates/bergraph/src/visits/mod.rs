@@ -49,13 +49,13 @@ pub use max_flow::{MaxFlow, MinCutEdges};
 pub use mst::{MinimumSpanningTree, MstEdges};
 pub use multi_source_bfs::{MultiSourceBfs, Reached, Reaching};
 pub use multi_source_dijkstra::{DijkstraReached, DijkstraReaching, MultiSourceDijkstra};
-pub use priority_flood::{Flooded, Flooding, PriorityFlood};
+pub use priority_flood::{Flooded, Flooding, PriorityFlood, PriorityFloodBuffers};
 pub use scc::{SccComponents, StronglyConnectedComponents};
 pub use simple_paths::AllSimplePaths;
 pub use topological_sort::TopologicalSort;
 pub use transitive_closure::{Reachability, TransitiveClosure};
 
-use std::{cmp::Ordering, collections::BinaryHeap, fmt};
+use std::{cmp::Ordering, fmt};
 
 use crate::vertices::{UnsignedId, VertexId};
 
@@ -106,6 +106,13 @@ impl<M: Clone> VertexMarks<M> {
         }
     }
 
+    pub fn with_len(len: usize, default: M) -> Self {
+        Self {
+            marks: vec![default.clone(); len],
+            default,
+        }
+    }
+
     pub fn get<I: UnsignedId>(&self, id: VertexId<I>) -> &M {
         self.marks.get(id.id()).unwrap_or(&self.default)
     }
@@ -127,9 +134,78 @@ impl<M: Clone> VertexMarks<M> {
     }
 }
 
+/// 4-ary min-heap shared by priority visits for better cache locality than a binary heap.
+#[derive(Debug)]
+pub(crate) struct MinHeap4<T> {
+    data: Vec<T>,
+}
+
+impl<T: Ord> MinHeap4<T> {
+    pub(crate) fn new() -> Self {
+        Self { data: Vec::new() }
+    }
+
+    #[inline]
+    pub(crate) fn peek(&self) -> Option<&T> {
+        self.data.first()
+    }
+
+    #[inline]
+    pub(crate) fn clear(&mut self) {
+        self.data.clear();
+    }
+
+    #[inline]
+    pub(crate) fn push(&mut self, item: T) {
+        let mut idx = self.data.len();
+        self.data.push(item);
+        while idx > 0 {
+            let parent = (idx - 1) >> 2;
+            if self.data[idx] < self.data[parent] {
+                self.data.swap(idx, parent);
+                idx = parent;
+            } else {
+                break;
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn pop(&mut self) -> Option<T> {
+        if self.data.is_empty() {
+            return None;
+        }
+        let top = self.data.swap_remove(0);
+        let len = self.data.len();
+        if len > 1 {
+            let mut idx = 0;
+            loop {
+                let first = (idx << 2) + 1;
+                if first >= len {
+                    break;
+                }
+                let mut best = first;
+                let end = (first + 4).min(len);
+                for c in (first + 1)..end {
+                    if self.data[c] < self.data[best] {
+                        best = c;
+                    }
+                }
+                if self.data[best] < self.data[idx] {
+                    self.data.swap(idx, best);
+                    idx = best;
+                } else {
+                    break;
+                }
+            }
+        }
+        Some(top)
+    }
+}
+
 /// Min-heap entry of the priority searches: smallest `priority` first (by `total_cmp`), ties
 /// broken by the lower vertex id, so the pop order never depends on the heap's internals.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct MinEntry<I: UnsignedId> {
     pub(crate) priority: f64,
     pub(crate) vertex: VertexId<I>,
@@ -148,11 +224,9 @@ impl<I: UnsignedId> PartialOrd for MinEntry<I> {
 }
 impl<I: UnsignedId> Ord for MinEntry<I> {
     fn cmp(&self, other: &Self) -> Ordering {
-        // Reversed: BinaryHeap is a max-heap.
-        other
-            .priority
-            .total_cmp(&self.priority)
-            .then_with(|| other.vertex.cmp(&self.vertex))
+        self.priority
+            .total_cmp(&other.priority)
+            .then_with(|| self.vertex.cmp(&other.vertex))
     }
 }
 
@@ -163,7 +237,7 @@ pub struct SearchBuffers<I: UnsignedId> {
     distance: VertexMarks<Option<f64>>,
     // The predecessor on a path search, the source on a multi-source search.
     previous: VertexMarks<Option<VertexId<I>>>,
-    heap: BinaryHeap<MinEntry<I>>,
+    heap: MinHeap4<MinEntry<I>>,
     reached: Vec<VertexId<I>>,
 }
 
@@ -172,7 +246,7 @@ impl<I: UnsignedId> Default for SearchBuffers<I> {
         Self {
             distance: VertexMarks::new(None),
             previous: VertexMarks::new(None),
-            heap: BinaryHeap::new(),
+            heap: MinHeap4::new(),
             reached: Vec::new(),
         }
     }

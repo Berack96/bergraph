@@ -47,8 +47,8 @@ pub mod graph_visit {
         Bridges, Centrality, Components, ConnectedComponents, CycleDetection, Dfs, Dijkstra,
         DijkstraReached, DijkstraReaching, Eccentricities, Eccentricity, EulerianTrail, Flooded,
         Flooding, MaxFlow, MinCutEdges, MinimumSpanningTree, MstEdges, MultiSourceBfs,
-        MultiSourceDijkstra, PriorityFlood, Reachability, Reached, Reaching, SccComponents,
-        SearchBuffers, ShortestPathTree, StronglyConnectedComponents, TopologicalSort,
-        TransitiveClosure, VisitError, VisitResult,
+        MultiSourceDijkstra, PriorityFlood, PriorityFloodBuffers, Reachability, Reached, Reaching,
+        SccComponents, SearchBuffers, ShortestPathTree, StronglyConnectedComponents,
+        TopologicalSort, TransitiveClosure, VisitError, VisitResult,
     };
 }
