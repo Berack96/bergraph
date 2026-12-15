@@ -44,11 +44,12 @@ pub mod graph_visit {
     pub use super::visits::{
         AStar, AllSimplePaths, ArticulationPoints, BellmanFord, BetweennessCentrality, Bfs,
         BfsToAny, BiconnectedComponents, BiconnectedEdges, BidirectionalSearchBuffers, Bipartite,
-        Bipartition, BridgeEdges, Bridges, Centrality, Components, ConnectedComponents,
-        CycleDetection, Dfs, Dijkstra, DijkstraReached, DijkstraReaching, Eccentricities,
-        Eccentricity, EulerianTrail, Flooded, Flooding, MaxFlow, MinCutEdges, MinimumSpanningTree,
-        MstEdges, MultiSourceBfs, MultiSourceDijkstra, PriorityFlood, PriorityFloodBuffers,
-        Reachability, Reached, Reaching, SccComponents, SearchBuffers, ShortestPathTree,
-        StronglyConnectedComponents, TopologicalSort, TransitiveClosure, VisitError, VisitResult,
+        Bipartition, BridgeEdgeKeys, BridgeEdges, Bridges, Centrality, Components,
+        ConnectedComponents, CycleDetection, Dfs, Dijkstra, DijkstraReached, DijkstraReaching,
+        Eccentricities, Eccentricity, EulerianTrail, Flooded, Flooding, MaxFlow, MinCutEdges,
+        MinimumSpanningTree, MstEdges, MultiSourceBfs, MultiSourceDijkstra, PriorityFlood,
+        PriorityFloodBuffers, Reachability, Reached, Reaching, SccComponents, SearchBuffers,
+        ShortestPathTree, StronglyConnectedComponents, TopologicalSort, TransitiveClosure,
+        VisitError, VisitResult,
     };
 }

@@ -47,7 +47,15 @@ impl MultiSourceDijkstra {
         sources: impl IntoIterator<Item = VertexId<S::Id>>,
         cost: impl Fn(&EdgeView<'_, S::Edge, S::Id, S::EdgeKey>) -> f64,
     ) -> VisitResult<DijkstraReaching<S::Id>> {
-        self.run::<_, _, _, false>(&mut SearchBuffers::default(), view, sources, cost)
+        let mut order = Vec::new();
+        self.run_each::<_, _, _, false>(
+            &mut SearchBuffers::default(),
+            view,
+            sources,
+            |edge, _| cost(edge),
+            |v, reached| order.push((v, reached)),
+        )?;
+        Ok(order)
     }
 
     /// Same as [`visit`](Self::visit), reusing `buffers` instead of allocating new ones.
@@ -62,7 +70,134 @@ impl MultiSourceDijkstra {
         sources: impl IntoIterator<Item = VertexId<S::Id>>,
         cost: impl Fn(&EdgeView<'_, S::Edge, S::Id, S::EdgeKey>) -> f64,
     ) -> VisitResult<DijkstraReaching<S::Id>> {
-        self.run::<_, _, _, true>(buffers, view, sources, cost)
+        let mut order = Vec::new();
+        self.run_each::<_, _, _, true>(
+            buffers,
+            view,
+            sources,
+            |edge, _| cost(edge),
+            |v, reached| order.push((v, reached)),
+        )?;
+        Ok(order)
+    }
+
+    /// Streams each finalized vertex into `on_reach` in the same order as [`visit`](Self::visit),
+    /// avoiding the intermediate [`DijkstraReaching`] allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`VisitError::VertexNotFound`] if a source is not in `view`.
+    pub fn visit_each<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
+        &self,
+        view: &G,
+        sources: impl IntoIterator<Item = VertexId<S::Id>>,
+        cost: impl Fn(&EdgeView<'_, S::Edge, S::Id, S::EdgeKey>) -> f64,
+        on_reach: impl FnMut(VertexId<S::Id>, DijkstraReached<S::Id>),
+    ) -> VisitResult<()> {
+        self.run_each::<_, _, _, false>(
+            &mut SearchBuffers::default(),
+            view,
+            sources,
+            |edge, _| cost(edge),
+            on_reach,
+        )
+    }
+
+    /// Same as [`visit_each`](Self::visit_each), reusing `buffers` across calls.
+    ///
+    /// # Errors
+    ///
+    /// [`VisitError::VertexNotFound`] if a source is not in `view`.
+    pub fn visit_each_with<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
+        &self,
+        buffers: &mut SearchBuffers<S::Id>,
+        view: &G,
+        sources: impl IntoIterator<Item = VertexId<S::Id>>,
+        cost: impl Fn(&EdgeView<'_, S::Edge, S::Id, S::EdgeKey>) -> f64,
+        on_reach: impl FnMut(VertexId<S::Id>, DijkstraReached<S::Id>),
+    ) -> VisitResult<()> {
+        self.run_each::<_, _, _, true>(buffers, view, sources, |edge, _| cost(edge), on_reach)
+    }
+
+    /// Same as [`visit`](Self::visit), passing the attributed source vertex alongside each edge
+    /// to `cost`, for weighted Voronoi / source-dependent edge weights.
+    ///
+    /// # Errors
+    ///
+    /// [`VisitError::VertexNotFound`] if a source is not in `view`.
+    pub fn visit_by_source<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
+        &self,
+        view: &G,
+        sources: impl IntoIterator<Item = VertexId<S::Id>>,
+        cost: impl Fn(&EdgeView<'_, S::Edge, S::Id, S::EdgeKey>, VertexId<S::Id>) -> f64,
+    ) -> VisitResult<DijkstraReaching<S::Id>> {
+        let mut order = Vec::new();
+        self.run_each::<_, _, _, false>(
+            &mut SearchBuffers::default(),
+            view,
+            sources,
+            cost,
+            |v, reached| order.push((v, reached)),
+        )?;
+        Ok(order)
+    }
+
+    /// Same as [`visit_by_source`](Self::visit_by_source), reusing `buffers` across calls.
+    ///
+    /// # Errors
+    ///
+    /// [`VisitError::VertexNotFound`] if a source is not in `view`.
+    pub fn visit_by_source_with<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
+        &self,
+        buffers: &mut SearchBuffers<S::Id>,
+        view: &G,
+        sources: impl IntoIterator<Item = VertexId<S::Id>>,
+        cost: impl Fn(&EdgeView<'_, S::Edge, S::Id, S::EdgeKey>, VertexId<S::Id>) -> f64,
+    ) -> VisitResult<DijkstraReaching<S::Id>> {
+        let mut order = Vec::new();
+        self.run_each::<_, _, _, true>(buffers, view, sources, cost, |v, reached| {
+            order.push((v, reached));
+        })?;
+        Ok(order)
+    }
+
+    /// Streams each finalized vertex of [`visit_by_source`](Self::visit_by_source) into
+    /// `on_reach`, avoiding the intermediate [`DijkstraReaching`] allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`VisitError::VertexNotFound`] if a source is not in `view`.
+    pub fn visit_by_source_each<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
+        &self,
+        view: &G,
+        sources: impl IntoIterator<Item = VertexId<S::Id>>,
+        cost: impl Fn(&EdgeView<'_, S::Edge, S::Id, S::EdgeKey>, VertexId<S::Id>) -> f64,
+        on_reach: impl FnMut(VertexId<S::Id>, DijkstraReached<S::Id>),
+    ) -> VisitResult<()> {
+        self.run_each::<_, _, _, false>(
+            &mut SearchBuffers::default(),
+            view,
+            sources,
+            cost,
+            on_reach,
+        )
+    }
+
+    /// Same as [`visit_by_source_each`](Self::visit_by_source_each), reusing `buffers` across
+    /// calls.
+    ///
+    /// # Errors
+    ///
+    /// [`VisitError::VertexNotFound`] if a source is not in `view`.
+    pub fn visit_by_source_each_with<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
+        &self,
+        buffers: &mut SearchBuffers<S::Id>,
+        view: &G,
+        sources: impl IntoIterator<Item = VertexId<S::Id>>,
+        cost: impl Fn(&EdgeView<'_, S::Edge, S::Id, S::EdgeKey>, VertexId<S::Id>) -> f64,
+        on_reach: impl FnMut(VertexId<S::Id>, DijkstraReached<S::Id>),
+    ) -> VisitResult<()> {
+        self.run_each::<_, _, _, true>(buffers, view, sources, cost, on_reach)
     }
 
     /// Multi-source Dijkstra using a monotone 65-bucket radix heap instead of a 4-ary comparison
@@ -137,13 +272,14 @@ impl MultiSourceDijkstra {
         Ok(order)
     }
 
-    fn run<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>, const TRACK_REACHED: bool>(
+    fn run_each<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>, const TRACK_REACHED: bool>(
         &self,
         buffers: &mut SearchBuffers<S::Id>,
         view: &G,
         sources: impl IntoIterator<Item = VertexId<S::Id>>,
-        cost: impl Fn(&EdgeView<'_, S::Edge, S::Id, S::EdgeKey>) -> f64,
-    ) -> VisitResult<DijkstraReaching<S::Id>> {
+        cost: impl Fn(&EdgeView<'_, S::Edge, S::Id, S::EdgeKey>, VertexId<S::Id>) -> f64,
+        mut on_reach: impl FnMut(VertexId<S::Id>, DijkstraReached<S::Id>),
+    ) -> VisitResult<()> {
         buffers.prepare(view.id_bound());
         for source in sources {
             if view.vertex(source).is_none() {
@@ -154,7 +290,6 @@ impl MultiSourceDijkstra {
             }
         }
 
-        let mut order = Vec::new();
         while let Some(MinEntry {
             priority: distance,
             vertex,
@@ -166,10 +301,10 @@ impl MultiSourceDijkstra {
             let source = buffers
                 .previous_of(vertex)
                 .expect("reached vertices always have a source");
-            order.push((vertex, DijkstraReached { distance, source }));
+            on_reach(vertex, DijkstraReached { distance, source });
 
             for edge in view.edges().of(vertex) {
-                let next_distance = distance + cost(&edge);
+                let next_distance = distance + cost(&edge, source);
                 if next_distance > self.max_distance {
                     continue;
                 }
@@ -184,6 +319,6 @@ impl MultiSourceDijkstra {
             }
         }
 
-        Ok(order)
+        Ok(())
     }
 }

@@ -117,7 +117,16 @@ impl PriorityFlood {
         seeds: impl IntoIterator<Item = VertexId<S::Id>>,
         priority: impl Fn(VertexId<S::Id>) -> f64,
     ) -> VisitResult<Flooding<S::Id>> {
-        self.run::<_, _, _, false>(&mut PriorityFloodBuffers::default(), view, seeds, priority)
+        let mut order = Vec::new();
+        self.run_each::<_, _, _, false>(
+            &mut PriorityFloodBuffers::default(),
+            view,
+            seeds,
+            priority,
+            None,
+            |v, flooded, _| order.push((v, flooded)),
+        )?;
+        Ok(order)
     }
 
     /// Same as [`visit`](Self::visit), reusing `buffers` instead of allocating new ones.
@@ -132,7 +141,101 @@ impl PriorityFlood {
         seeds: impl IntoIterator<Item = VertexId<S::Id>>,
         priority: impl Fn(VertexId<S::Id>) -> f64,
     ) -> VisitResult<Flooding<S::Id>> {
-        self.run::<_, _, _, true>(buffers, view, seeds, priority)
+        let mut order = Vec::new();
+        self.run_each::<_, _, _, true>(buffers, view, seeds, priority, None, |v, flooded, _| {
+            order.push((v, flooded));
+        })?;
+        Ok(order)
+    }
+
+    /// Streams each flooded vertex into `on_flood` in the same order as [`visit`](Self::visit),
+    /// avoiding the intermediate [`Flooding`] allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`VisitError::VertexNotFound`] if a seed is not in `view`.
+    pub fn visit_each<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
+        &self,
+        view: &G,
+        seeds: impl IntoIterator<Item = VertexId<S::Id>>,
+        priority: impl Fn(VertexId<S::Id>) -> f64,
+        mut on_flood: impl FnMut(VertexId<S::Id>, Flooded<S::Id>),
+    ) -> VisitResult<()> {
+        self.run_each::<_, _, _, false>(
+            &mut PriorityFloodBuffers::default(),
+            view,
+            seeds,
+            priority,
+            None,
+            |v, flooded, _| on_flood(v, flooded),
+        )
+    }
+
+    /// Same as [`visit_each`](Self::visit_each), reusing `buffers` across calls.
+    ///
+    /// # Errors
+    ///
+    /// [`VisitError::VertexNotFound`] if a seed is not in `view`.
+    pub fn visit_each_with<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
+        &self,
+        buffers: &mut PriorityFloodBuffers<S::Id>,
+        view: &G,
+        seeds: impl IntoIterator<Item = VertexId<S::Id>>,
+        priority: impl Fn(VertexId<S::Id>) -> f64,
+        mut on_flood: impl FnMut(VertexId<S::Id>, Flooded<S::Id>),
+    ) -> VisitResult<()> {
+        self.run_each::<_, _, _, true>(buffers, view, seeds, priority, None, |v, flooded, _| {
+            on_flood(v, flooded);
+        })
+    }
+
+    /// Same as [`visit_each`](Self::visit_each), also passing the [`GraphEdgeStorage::EdgeKey`] of
+    /// the edge that flooded each non-seed vertex (`None` on a seed), avoiding a neighbor scan to
+    /// recover the flooding edge.
+    ///
+    /// # Errors
+    ///
+    /// [`VisitError::VertexNotFound`] if a seed is not in `view`.
+    pub fn visit_edges_each<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
+        &self,
+        view: &G,
+        seeds: impl IntoIterator<Item = VertexId<S::Id>>,
+        priority: impl Fn(VertexId<S::Id>) -> f64,
+        on_flood: impl FnMut(VertexId<S::Id>, Flooded<S::Id>, Option<S::EdgeKey>),
+    ) -> VisitResult<()> {
+        let mut from_edge = vec![None; view.id_bound()];
+        self.run_each::<_, _, _, false>(
+            &mut PriorityFloodBuffers::default(),
+            view,
+            seeds,
+            priority,
+            Some(&mut from_edge),
+            on_flood,
+        )
+    }
+
+    /// Same as [`visit_edges_each`](Self::visit_edges_each), reusing `buffers` across calls.
+    ///
+    /// # Errors
+    ///
+    /// [`VisitError::VertexNotFound`] if a seed is not in `view`.
+    pub fn visit_edges_each_with<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
+        &self,
+        buffers: &mut PriorityFloodBuffers<S::Id>,
+        view: &G,
+        seeds: impl IntoIterator<Item = VertexId<S::Id>>,
+        priority: impl Fn(VertexId<S::Id>) -> f64,
+        on_flood: impl FnMut(VertexId<S::Id>, Flooded<S::Id>, Option<S::EdgeKey>),
+    ) -> VisitResult<()> {
+        let mut from_edge = vec![None; view.id_bound()];
+        self.run_each::<_, _, _, true>(
+            buffers,
+            view,
+            seeds,
+            priority,
+            Some(&mut from_edge),
+            on_flood,
+        )
     }
 
     /// Faster Priority-Flood that relaxes tie-breaking order within the same flood level.
@@ -242,13 +345,15 @@ impl PriorityFlood {
         Ok(order)
     }
 
-    fn run<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>, const TRACK_REACHED: bool>(
+    fn run_each<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>, const TRACK_REACHED: bool>(
         &self,
         buffers: &mut PriorityFloodBuffers<S::Id>,
         view: &G,
         seeds: impl IntoIterator<Item = VertexId<S::Id>>,
         priority: impl Fn(VertexId<S::Id>) -> f64,
-    ) -> VisitResult<Flooding<S::Id>> {
+        mut from_edge: Option<&mut Vec<Option<S::EdgeKey>>>,
+        mut on_flood: impl FnMut(VertexId<S::Id>, Flooded<S::Id>, Option<S::EdgeKey>),
+    ) -> VisitResult<()> {
         buffers.prepare(view.id_bound());
 
         for seed in seeds {
@@ -260,6 +365,13 @@ impl PriorityFlood {
             }
             let level = priority(seed);
             buffers.mark::<TRACK_REACHED>(seed, None);
+            if let Some(edges) = from_edge.as_deref_mut() {
+                let idx = seed.id();
+                if idx >= edges.len() {
+                    edges.resize(idx + 1, None);
+                }
+                edges[idx] = None;
+            }
             buffers.heap.push(MinEntry {
                 priority: level,
                 vertex: seed,
@@ -270,7 +382,6 @@ impl PriorityFlood {
         // own: every entry in `drained` has bit-identical `drained_level`, so comparing against
         // `heap.peek()` gives the exact same order as one heap with shorter, smaller sifts.
         let mut drained_level = f64::NEG_INFINITY;
-        let mut order = Vec::new();
         loop {
             let (level, vertex) = match (buffers.heap.peek(), buffers.drained.peek()) {
                 (Some(raised), Some(&lower))
@@ -293,7 +404,8 @@ impl PriorityFlood {
             };
 
             let from = buffers.from[vertex.id()];
-            order.push((vertex, Flooded { level, from }));
+            let edge_key = from_edge.as_deref().and_then(|e| e[vertex.id()]);
+            on_flood(vertex, Flooded { level, from }, edge_key);
 
             for edge in view.edges().of(vertex) {
                 if buffers.is_visited(edge.to) {
@@ -301,6 +413,13 @@ impl PriorityFlood {
                 }
                 let next_level = priority(edge.to).max(level);
                 buffers.mark::<TRACK_REACHED>(edge.to, Some(vertex));
+                if let Some(edges) = from_edge.as_deref_mut() {
+                    let idx = edge.to.id();
+                    if idx >= edges.len() {
+                        edges.resize(idx + 1, None);
+                    }
+                    edges[idx] = Some(edge.key);
+                }
                 if next_level.to_bits() == level.to_bits() {
                     buffers.drained.push(edge.to);
                 } else {
@@ -312,6 +431,6 @@ impl PriorityFlood {
             }
         }
 
-        Ok(order)
+        Ok(())
     }
 }
