@@ -57,10 +57,13 @@ impl<E: 'static, I: UnsignedId> AdjMatrix<E, I> {
         }
         let old_size = self.size;
         let mut old_cells = std::mem::take(&mut self.cells);
-        let mut new_cells: Vec<Option<E>> = (0..min_size * min_size).map(|_| None).collect();
+        let mut new_cells: Vec<Option<E>> = Vec::with_capacity(min_size * min_size);
+        new_cells.resize_with(min_size * min_size, || None);
         for row in 0..old_size {
-            for col in 0..old_size {
-                new_cells[row * min_size + col] = old_cells[row * old_size + col].take();
+            let src = &mut old_cells[row * old_size..(row + 1) * old_size];
+            let dst = &mut new_cells[row * min_size..row * min_size + old_size];
+            for (d, s) in dst.iter_mut().zip(src.iter_mut()) {
+                *d = s.take();
             }
         }
         self.cells = new_cells;
@@ -79,18 +82,34 @@ impl<E: 'static + MaybeSerde, I: UnsignedId + MaybeSerde> GraphEdgeStorage for A
     type Id = I;
     type EdgeKey = ();
 
+    #[inline]
     fn of(&self, id: VertexId<I>) -> impl Iterator<Item = EdgeView<'_, E, I>> {
         let row = id.id();
-        let cols = if row < self.size { 0..self.size } else { 0..0 };
-        cols.filter_map(move |col| {
-            self.cells[row * self.size + col]
-                .as_ref()
+        let slice = if row < self.size {
+            &self.cells[row * self.size..(row + 1) * self.size]
+        } else {
+            &[]
+        };
+        slice.iter().enumerate().filter_map(move |(col, cell)| {
+            cell.as_ref()
                 .map(|data| EdgeView::new(id, VertexId::new(col), data, ()))
         })
     }
 
     fn all(&self) -> impl Iterator<Item = EdgeView<'_, E, I>> {
-        (0..self.size).flat_map(move |row| self.of(VertexId::new(row)))
+        let size = self.size;
+        let chunks = if size == 0 {
+            self.cells.chunks_exact(1)
+        } else {
+            self.cells.chunks_exact(size)
+        };
+        chunks.enumerate().flat_map(move |(row, slice)| {
+            let from = VertexId::new(row);
+            slice.iter().enumerate().filter_map(move |(col, cell)| {
+                cell.as_ref()
+                    .map(|data| EdgeView::new(from, VertexId::new(col), data, ()))
+            })
+        })
     }
 
     fn get(&self, from: &VertexId<I>, to: &VertexId<I>) -> Option<&E> {
@@ -163,12 +182,15 @@ impl<E: 'static + MaybeSerde, I: UnsignedId + MaybeSerde> GraphEdgeStorageMut fo
         if row >= self.size {
             return Vec::new();
         }
-        (0..self.size)
-            .filter_map(|col| {
-                let to = VertexId::new(col);
-                self.remove_edge_directed(from, to).map(|data| (to, data))
-            })
-            .collect()
+        let start = row * self.size;
+        let mut removed = Vec::new();
+        for (col, cell) in self.cells[start..start + self.size].iter_mut().enumerate() {
+            if let Some(data) = cell.take() {
+                self.edge_count -= 1;
+                removed.push((VertexId::new(col), data));
+            }
+        }
+        removed
     }
 }
 

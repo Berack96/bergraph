@@ -22,11 +22,14 @@ impl BiconnectedComponents {
         &self,
         view: &G,
     ) -> BiconnectedEdges<S::Id> {
-        let mut disc: VertexMarks<Option<u32>> = VertexMarks::new(None);
-        let mut low: VertexMarks<u32> = VertexMarks::new(0);
+        let bound = view.id_bound();
+        let mut disc: VertexMarks<Option<u32>> = VertexMarks::with_len(bound, None);
+        let mut low: VertexMarks<u32> = VertexMarks::with_len(bound, 0);
         let mut timer = 0u32;
         let mut edge_stack: Vec<Edge<S::Id>> = Vec::new();
         let mut components = Vec::new();
+        let mut neighbor_buf: Vec<VertexId<S::Id>> = Vec::new();
+        let mut stack = Vec::new();
 
         for root in view.ids() {
             if disc.get(root).is_some() {
@@ -36,12 +39,14 @@ impl BiconnectedComponents {
             low.set(root, timer);
             timer += 1;
 
-            let root_neighbors: Vec<VertexId<S::Id>> =
-                view.edges().of(root).map(|e| e.to).collect();
-            let mut stack = vec![(root, None::<VertexId<S::Id>>, root_neighbors, 0usize)];
+            let start = neighbor_buf.len();
+            neighbor_buf.extend(view.edges().of(root).map(|e| e.to));
+            let end = neighbor_buf.len();
+            stack.push((root, None::<VertexId<S::Id>>, start, end, start));
 
-            while let Some((vertex, parent, neighbors, mut index)) = stack.pop() {
-                if index >= neighbors.len() {
+            while let Some((vertex, parent, start, end, mut index)) = stack.pop() {
+                if index >= end {
+                    neighbor_buf.truncate(start);
                     if let Some(p) = parent {
                         let child_low = *low.get(vertex);
                         low.set(p, (*low.get(p)).min(child_low));
@@ -65,7 +70,7 @@ impl BiconnectedComponents {
                     continue;
                 }
 
-                let next = neighbors[index];
+                let next = neighbor_buf[index];
                 index += 1;
 
                 if next == vertex {
@@ -73,9 +78,9 @@ impl BiconnectedComponents {
                     // singleton component, same as a bridge, rather than being dropped because
                     // it's trivially "already discovered" (it's its own ancestor).
                     components.push(vec![(vertex, vertex)]);
-                    stack.push((vertex, parent, neighbors, index));
+                    stack.push((vertex, parent, start, end, index));
                 } else if Some(next) == parent {
-                    stack.push((vertex, parent, neighbors, index));
+                    stack.push((vertex, parent, start, end, index));
                 } else if let Some(next_disc) = *disc.get(next) {
                     // Only a genuine back edge to an ancestor lowers `low`; an already-visited
                     // descendant reached through the mirrored arc of an undirected edge (whose
@@ -86,16 +91,17 @@ impl BiconnectedComponents {
                         low.set(vertex, (*low.get(vertex)).min(next_disc));
                         edge_stack.push((vertex, next));
                     }
-                    stack.push((vertex, parent, neighbors, index));
+                    stack.push((vertex, parent, start, end, index));
                 } else {
                     disc.set(next, Some(timer));
                     low.set(next, timer);
                     timer += 1;
                     edge_stack.push((vertex, next));
-                    let next_neighbors: Vec<VertexId<S::Id>> =
-                        view.edges().of(next).map(|e| e.to).collect();
-                    stack.push((vertex, parent, neighbors, index));
-                    stack.push((next, Some(vertex), next_neighbors, 0));
+                    let next_start = neighbor_buf.len();
+                    neighbor_buf.extend(view.edges().of(next).map(|e| e.to));
+                    let next_end = neighbor_buf.len();
+                    stack.push((vertex, parent, start, end, index));
+                    stack.push((next, Some(vertex), next_start, next_end, next_start));
                 }
             }
         }

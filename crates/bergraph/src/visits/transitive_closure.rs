@@ -6,10 +6,7 @@
 use std::collections::VecDeque;
 
 use crate::{
-    edges::GraphEdgeStorageDirected,
-    graph::GraphView,
-    vertices::VertexId,
-    visits::{Mark, VertexMarks},
+    edges::GraphEdgeStorageDirected, graph::GraphView, vertices::VertexId, visits::VertexMarks,
 };
 
 /// One entry per vertex, holding every vertex reachable from it. A vertex appears in its own
@@ -27,35 +24,43 @@ impl TransitiveClosure {
         &self,
         view: &G,
     ) -> Reachability<S::Id> {
-        view.ids()
-            .map(|source| {
-                let mut marks = VertexMarks::new(Mark::Unvisited);
-                let mut queue = VecDeque::new();
-                let mut reached = Vec::new();
-                let mut source_reached = false;
+        let mut stamp: VertexMarks<u32> = VertexMarks::with_len(view.id_bound(), 0);
+        let mut queue = VecDeque::new();
+        let mut run = 0u32;
+        let mut result = Vec::with_capacity(view.len());
 
-                marks.set(source, Mark::Visited);
-                queue.push_back(source);
+        for source in view.ids() {
+            run = run.wrapping_add(1);
+            if run == 0 {
+                stamp.marks.fill(0);
+                run = 1;
+            }
+            let mut reached = Vec::new();
+            let mut source_reached = false;
 
-                while let Some(current) = queue.pop_front() {
-                    for edge in view.edges().children_of(current) {
-                        if edge.to == source {
-                            // Source is already fully explored; record it once as reachable
-                            // via this cycle, but never re-enqueue or re-explore it.
-                            if !source_reached {
-                                source_reached = true;
-                                reached.push(source);
-                            }
-                        } else if *marks.get(edge.to) == Mark::Unvisited {
-                            marks.set(edge.to, Mark::Visited);
-                            reached.push(edge.to);
-                            queue.push_back(edge.to);
+            stamp.set(source, run);
+            queue.push_back(source);
+
+            while let Some(current) = queue.pop_front() {
+                for edge in view.edges().children_of(current) {
+                    if edge.to == source {
+                        // Source is already fully explored; record it once as reachable
+                        // via this cycle, but never re-enqueue or re-explore it.
+                        if !source_reached {
+                            source_reached = true;
+                            reached.push(source);
                         }
+                    } else if *stamp.get(edge.to) != run {
+                        stamp.set(edge.to, run);
+                        reached.push(edge.to);
+                        queue.push_back(edge.to);
                     }
                 }
+            }
 
-                (source, reached)
-            })
-            .collect()
+            result.push((source, reached));
+        }
+
+        result
     }
 }

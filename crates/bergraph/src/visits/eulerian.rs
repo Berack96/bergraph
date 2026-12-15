@@ -24,27 +24,20 @@ impl EulerianTrail {
         &self,
         view: &G,
     ) -> Option<Vec<VertexId<S::Id>>> {
-        // Counted via `children_of`/`parents_of` filtered to in-view endpoints, rather than
-        // `count_outgoing`/`count_incoming` directly: those aren't vertex-filtered, so an arc to
-        // or from a vertex a `GraphFilteredView` excludes would otherwise skew the degree
-        // balance and let the trail below walk into an excluded vertex.
-        let mut out_degree: VertexMarks<u32> = VertexMarks::new(0);
-        let mut in_degree: VertexMarks<u32> = VertexMarks::new(0);
+        // Counted via `children_of` filtered to in-view endpoints in a single O(V + E) pass,
+        // avoiding both unfiltered `count_incoming` and O(V * E) `parents_of` on `AdjList`.
+        let bound = view.id_bound();
+        let mut out_degree: VertexMarks<u32> = VertexMarks::with_len(bound, 0);
+        let mut in_degree: VertexMarks<u32> = VertexMarks::with_len(bound, 0);
         for v in view.ids() {
-            out_degree.set(
-                v,
-                view.edges()
-                    .children_of(v)
-                    .filter(|e| view.vertex(e.to).is_some())
-                    .count() as u32,
-            );
-            in_degree.set(
-                v,
-                view.edges()
-                    .parents_of(v)
-                    .filter(|e| view.vertex(e.from).is_some())
-                    .count() as u32,
-            );
+            let mut out = 0u32;
+            for e in view.edges().children_of(v) {
+                if view.vertex(e.to).is_some() {
+                    out += 1;
+                    *in_degree.get_mut(e.to) += 1;
+                }
+            }
+            out_degree.set(v, out);
         }
 
         let with_edges: Vec<VertexId<S::Id>> = view
@@ -87,25 +80,25 @@ fn is_weakly_connected<V: 'static, S: GraphEdgeStorageDirected, G: GraphView<V, 
     view: &G,
     with_edges: &[VertexId<S::Id>],
 ) -> bool {
-    let mut visited: VertexMarks<bool> = VertexMarks::new(false);
+    let bound = view.id_bound();
+    let mut undirected: VertexMarks<Vec<VertexId<S::Id>>> =
+        VertexMarks::with_len(bound, Vec::new());
+    for &v in with_edges {
+        for e in view.edges().children_of(v) {
+            if view.vertex(e.to).is_some() {
+                undirected.get_mut(v).push(e.to);
+                undirected.get_mut(e.to).push(v);
+            }
+        }
+    }
+
+    let mut visited: VertexMarks<bool> = VertexMarks::with_len(bound, false);
     let mut queue = VecDeque::from([with_edges[0]]);
     visited.set(with_edges[0], true);
     let mut visited_count = 1usize;
 
     while let Some(v) = queue.pop_front() {
-        let mut neighbors: Vec<VertexId<S::Id>> = view
-            .edges()
-            .children_of(v)
-            .map(|e| e.to)
-            .filter(|&to| view.vertex(to).is_some())
-            .collect();
-        neighbors.extend(
-            view.edges()
-                .parents_of(v)
-                .map(|e| e.from)
-                .filter(|&from| view.vertex(from).is_some()),
-        );
-        for w in neighbors {
+        for &w in undirected.get(v) {
             if !*visited.get(w) {
                 visited.set(w, true);
                 visited_count += 1;
@@ -123,7 +116,8 @@ fn hierholzer<V: 'static, S: GraphEdgeStorageDirected, G: GraphView<V, S>>(
     view: &G,
     start: VertexId<S::Id>,
 ) -> Vec<VertexId<S::Id>> {
-    let mut adjacency: VertexMarks<Vec<VertexId<S::Id>>> = VertexMarks::new(Vec::new());
+    let mut adjacency: VertexMarks<Vec<VertexId<S::Id>>> =
+        VertexMarks::with_len(view.id_bound(), Vec::new());
     for v in view.ids() {
         adjacency.set(
             v,

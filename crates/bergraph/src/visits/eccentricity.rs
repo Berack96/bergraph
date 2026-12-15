@@ -22,23 +22,33 @@ impl Eccentricity {
         &self,
         view: &G,
     ) -> (Eccentricities<S::Id>, Option<u32>) {
-        let mut eccentricities = Vec::new();
+        let bound = view.id_bound();
+        let mut eccentricities = Vec::with_capacity(view.len());
         let mut diameter = None;
+        let mut stamp: VertexMarks<u32> = VertexMarks::with_len(bound, 0);
+        let mut distance: VertexMarks<u32> = VertexMarks::with_len(bound, 0);
+        let mut queue = VecDeque::new();
+        let mut run = 0u32;
 
         for source in view.ids() {
-            let mut distance: VertexMarks<Option<u32>> = VertexMarks::new(None);
-            let mut queue = VecDeque::new();
+            run = run.wrapping_add(1);
+            if run == 0 {
+                stamp.marks.fill(0);
+                run = 1;
+            }
             let mut farthest = 0u32;
 
-            distance.set(source, Some(0));
+            stamp.set(source, run);
+            distance.set(source, 0);
             queue.push_back(source);
 
             while let Some(v) = queue.pop_front() {
-                let dv: u32 = distance.get(v).expect("queued vertices have a distance");
+                let dv = *distance.get(v);
                 farthest = farthest.max(dv);
                 for edge in view.edges().of(v) {
-                    if distance.get(edge.to).is_none() {
-                        distance.set(edge.to, Some(dv + 1));
+                    if *stamp.get(edge.to) != run {
+                        stamp.set(edge.to, run);
+                        distance.set(edge.to, dv + 1);
                         queue.push_back(edge.to);
                     }
                 }

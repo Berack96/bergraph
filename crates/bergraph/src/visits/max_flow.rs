@@ -2,20 +2,25 @@
 //! repeatedly augmenting along the shortest (fewest-arc) available path in the residual
 //! graph. Capacities (edge weights) must be non-negative.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
 use crate::{
     edges::{GraphEdgeStorageDirected, Weighted},
     graph::GraphView,
     vertices::{UnsignedId, VertexId},
-    visits::{VertexMarks, VisitError, VisitResult, reconstruct_path},
+    visits::{VertexMarks, VisitError, VisitResult},
 };
 
 /// One entry per min-cut edge: an original arc from the source side of the final residual
 /// graph to the sink side.
 pub type MinCutEdges<I> = Vec<(VertexId<I>, VertexId<I>)>;
 
-type ResidualCapacities<I> = HashMap<(VertexId<I>, VertexId<I>), f64>;
+#[derive(Debug, Clone, Copy)]
+struct ResidualEdge<I: UnsignedId> {
+    to: VertexId<I>,
+    rev: usize,
+    cap: f64,
+}
 
 /// Maximum flow from a start vertex to `sink`: the total flow value, and the min-cut edges
 /// whose combined capacity equals it.
@@ -51,53 +56,94 @@ impl<I: UnsignedId> MaxFlow<I> {
             return Ok((0.0, Vec::new()));
         }
 
-        // Candidate residual neighbors of each vertex: either an original arc, or the reverse
-        // of one, whichever way flow could still move.
-        let mut neighbors: VertexMarks<Vec<VertexId<S::Id>>> = VertexMarks::new(Vec::new());
-        let mut residual: ResidualCapacities<S::Id> = HashMap::new();
-        for v in view.ids() {
-            let mut list: Vec<VertexId<S::Id>> =
-                view.edges().children_of(v).map(|e| e.to).collect();
-            list.extend(view.edges().parents_of(v).map(|e| e.from));
-            neighbors.set(v, list);
-        }
+        // Indexed residual adjacency list built in a single O(V + E) pass over `all()`, avoiding
+        // both `HashMap` lookups and O(V * E) `parents_of` scans on adjacency lists.
+        let bound = view.id_bound();
+        let mut adj: VertexMarks<Vec<ResidualEdge<I>>> = VertexMarks::with_len(bound, Vec::new());
         for edge in view.edges().all() {
-            *residual.entry((edge.from, edge.to)).or_insert(0.0) += edge.data.weight();
-            residual.entry((edge.to, edge.from)).or_insert(0.0);
+            if edge.from == edge.to
+                || view.vertex(edge.from).is_none()
+                || view.vertex(edge.to).is_none()
+            {
+                continue;
+            }
+            let cap = edge.data.weight();
+            let rev_for_from = adj.get(edge.to).len();
+            let rev_for_to = adj.get(edge.from).len();
+            adj.get_mut(edge.from).push(ResidualEdge {
+                to: edge.to,
+                rev: rev_for_from,
+                cap,
+            });
+            adj.get_mut(edge.to).push(ResidualEdge {
+                to: edge.from,
+                rev: rev_for_to,
+                cap: 0.0,
+            });
         }
 
+        let mut stamp: VertexMarks<u32> = VertexMarks::with_len(bound, 0);
+        let mut parent_vertex: VertexMarks<Option<VertexId<I>>> =
+            VertexMarks::with_len(bound, None);
+        let mut parent_edge: VertexMarks<usize> = VertexMarks::with_len(bound, 0);
+        let mut queue = VecDeque::new();
+        let mut run = 0u32;
         let mut max_flow = 0.0;
 
-        let final_reachable = loop {
-            let mut visited: VertexMarks<bool> = VertexMarks::new(false);
-            let mut previous: VertexMarks<Option<VertexId<S::Id>>> = VertexMarks::new(None);
-            let mut queue = VecDeque::from([start]);
-            visited.set(start, true);
+        let final_run = loop {
+            run = run.wrapping_add(1);
+            if run == 0 {
+                stamp.marks.fill(0);
+                run = 1;
+            }
+            queue.clear();
+            stamp.set(start, run);
+            queue.push_back(start);
 
+            let mut found_sink = false;
             while let Some(v) = queue.pop_front() {
-                for &w in neighbors.get(v) {
-                    if !*visited.get(w) && *residual.get(&(v, w)).unwrap_or(&0.0) > 0.0 {
-                        visited.set(w, true);
-                        previous.set(w, Some(v));
-                        queue.push_back(w);
+                for (edge_idx, edge) in adj.get(v).iter().enumerate() {
+                    if *stamp.get(edge.to) != run && edge.cap > 0.0 {
+                        stamp.set(edge.to, run);
+                        parent_vertex.set(edge.to, Some(v));
+                        parent_edge.set(edge.to, edge_idx);
+                        if edge.to == self.sink {
+                            found_sink = true;
+                            break;
+                        }
+                        queue.push_back(edge.to);
                     }
+                }
+                if found_sink {
+                    break;
                 }
             }
 
-            if !*visited.get(self.sink) {
-                break visited;
+            if !found_sink {
+                break run;
             }
 
-            let path = reconstruct_path(self.sink, &previous);
+            let mut bottleneck = f64::INFINITY;
+            let mut cur = self.sink;
+            while cur != start {
+                let prev = parent_vertex
+                    .get(cur)
+                    .expect("augmenting path always has a parent");
+                let e_idx = *parent_edge.get(cur);
+                bottleneck = bottleneck.min(adj.get(prev)[e_idx].cap);
+                cur = prev;
+            }
 
-            let bottleneck = path
-                .windows(2)
-                .map(|pair| *residual.get(&(pair[0], pair[1])).unwrap_or(&0.0))
-                .fold(f64::INFINITY, f64::min);
-
-            for pair in path.windows(2) {
-                *residual.entry((pair[0], pair[1])).or_insert(0.0) -= bottleneck;
-                *residual.entry((pair[1], pair[0])).or_insert(0.0) += bottleneck;
+            let mut cur = self.sink;
+            while cur != start {
+                let prev = parent_vertex
+                    .get(cur)
+                    .expect("augmenting path always has a parent");
+                let e_idx = *parent_edge.get(cur);
+                let rev_idx = adj.get(prev)[e_idx].rev;
+                adj.get_mut(prev)[e_idx].cap -= bottleneck;
+                adj.get_mut(cur)[rev_idx].cap += bottleneck;
+                cur = prev;
             }
             max_flow += bottleneck;
         };
@@ -110,7 +156,7 @@ impl<I: UnsignedId> MaxFlow<I> {
             .edges()
             .all()
             .filter(|edge| view.vertex(edge.from).is_some() && view.vertex(edge.to).is_some())
-            .filter(|edge| *final_reachable.get(edge.from) && !*final_reachable.get(edge.to))
+            .filter(|edge| *stamp.get(edge.from) == final_run && *stamp.get(edge.to) != final_run)
             .map(|edge| (edge.from, edge.to))
             .collect();
 

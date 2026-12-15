@@ -127,6 +127,52 @@ where
         Ok((Graph::new(vertices, csr), ids))
     }
 
+    /// Builds a forward-only directed [`AdjCsr`] (skipping the reverse index), as
+    /// [`AdjCsr::directed_forward_only`].
+    ///
+    /// # Errors
+    ///
+    /// The [`CsrError`] of [`AdjCsr::directed_forward_only`].
+    #[allow(clippy::type_complexity)]
+    pub fn build_csr_directed_forward_only<EI: UnsignedId + MaybeSerde>(
+        self,
+        edges: &[(VertexId<I>, VertexId<I>, E)],
+    ) -> Result<(Graph<V, AdjCsr<E, I, EI>>, Vec<EdgeId<EI>>), CsrError> {
+        let vertices = self.vertices.unwrap_or_default();
+        let (csr, ids) = AdjCsr::directed_forward_only(vertices.len(), edges)?;
+        Ok((Graph::new(vertices, csr), ids))
+    }
+
+    /// Builds a directed [`AdjCsr`] in a single streaming pass from `edges` already sorted by
+    /// source vertex, as [`AdjCsr::directed_from_sorted`].
+    ///
+    /// # Errors
+    ///
+    /// The [`CsrError`] of [`AdjCsr::directed_from_sorted`].
+    pub fn build_csr_directed_from_sorted<EI: UnsignedId + MaybeSerde>(
+        self,
+        edges: &[(VertexId<I>, VertexId<I>, E)],
+    ) -> Result<Graph<V, AdjCsr<E, I, EI>>, CsrError> {
+        let vertices = self.vertices.unwrap_or_default();
+        let csr = AdjCsr::directed_from_sorted(vertices.len(), edges)?;
+        Ok(Graph::new(vertices, csr))
+    }
+
+    /// Builds a forward-only directed [`AdjCsr`] in a single streaming pass from `edges` already
+    /// sorted by source vertex, as [`AdjCsr::directed_from_sorted_forward_only`].
+    ///
+    /// # Errors
+    ///
+    /// The [`CsrError`] of [`AdjCsr::directed_from_sorted_forward_only`].
+    pub fn build_csr_directed_from_sorted_forward_only<EI: UnsignedId + MaybeSerde>(
+        self,
+        edges: &[(VertexId<I>, VertexId<I>, E)],
+    ) -> Result<Graph<V, AdjCsr<E, I, EI>>, CsrError> {
+        let vertices = self.vertices.unwrap_or_default();
+        let csr = AdjCsr::directed_from_sorted_forward_only(vertices.len(), edges)?;
+        Ok(Graph::new(vertices, csr))
+    }
+
     /// Builds the graph on an undirected [`AdjCsr`] over the given vertices, as
     /// [`AdjCsr::undirected`] with the vertex count taken from them; returns each input edge's id.
     ///

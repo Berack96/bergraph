@@ -22,15 +22,17 @@ impl BetweennessCentrality {
         &self,
         view: &G,
     ) -> Centrality<S::Id> {
-        let mut score: VertexMarks<f64> = VertexMarks::new(0.0);
+        let bound = view.id_bound();
+        let mut score: VertexMarks<f64> = VertexMarks::with_len(bound, 0.0);
+        let mut distance: VertexMarks<Option<u32>> = VertexMarks::with_len(bound, None);
+        let mut sigma: VertexMarks<f64> = VertexMarks::with_len(bound, 0.0);
+        let mut predecessors: VertexMarks<Vec<VertexId<S::Id>>> =
+            VertexMarks::with_len(bound, Vec::new());
+        let mut delta: VertexMarks<f64> = VertexMarks::with_len(bound, 0.0);
+        let mut order = Vec::new();
+        let mut queue = VecDeque::new();
 
         for source in view.ids() {
-            let mut distance: VertexMarks<Option<u32>> = VertexMarks::new(None);
-            let mut sigma: VertexMarks<f64> = VertexMarks::new(0.0);
-            let mut predecessors: VertexMarks<Vec<VertexId<S::Id>>> = VertexMarks::new(Vec::new());
-            let mut order = Vec::new();
-            let mut queue = VecDeque::new();
-
             distance.set(source, Some(0));
             sigma.set(source, 1.0);
             queue.push_back(source);
@@ -39,31 +41,35 @@ impl BetweennessCentrality {
                 order.push(v);
                 let dv: u32 = distance.get(v).expect("queued vertices have a distance");
                 let sigma_v = *sigma.get(v);
-                let neighbors: Vec<VertexId<S::Id>> = view.edges().of(v).map(|e| e.to).collect();
 
-                for w in neighbors {
+                for edge in view.edges().of(v) {
+                    let w = edge.to;
                     if distance.get(w).is_none() {
                         distance.set(w, Some(dv + 1));
                         queue.push_back(w);
                     }
                     if *distance.get(w) == Some(dv + 1) {
-                        sigma.set(w, *sigma.get(w) + sigma_v);
+                        *sigma.get_mut(w) += sigma_v;
                         predecessors.get_mut(w).push(v);
                     }
                 }
             }
 
-            let mut delta: VertexMarks<f64> = VertexMarks::new(0.0);
             for &w in order.iter().rev() {
                 let coefficient = (1.0 + *delta.get(w)) / *sigma.get(w);
                 for &v in predecessors.get(w) {
-                    let updated = *delta.get(v) + *sigma.get(v) * coefficient;
-                    delta.set(v, updated);
+                    *delta.get_mut(v) += *sigma.get(v) * coefficient;
                 }
                 if w != source {
-                    let updated = *score.get(w) + *delta.get(w);
-                    score.set(w, updated);
+                    *score.get_mut(w) += *delta.get(w);
                 }
+            }
+
+            for w in order.drain(..) {
+                distance.set(w, None);
+                sigma.set(w, 0.0);
+                delta.set(w, 0.0);
+                predecessors.get_mut(w).clear();
             }
         }
 

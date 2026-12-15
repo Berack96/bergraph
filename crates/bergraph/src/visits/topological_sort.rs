@@ -1,8 +1,6 @@
 //! Topological sort, bound to directed graphs: Kahn's algorithm needs in-degree via
 //! [`GraphEdgeStorageDirected::count_incoming`].
 
-use std::collections::VecDeque;
-
 use crate::{
     edges::GraphEdgeStorageDirected, graph::GraphView, vertices::VertexId, visits::VertexMarks,
 };
@@ -21,29 +19,31 @@ impl TopologicalSort {
         // Computed from `children_of` on each in-view vertex, rather than `count_incoming`
         // directly: the latter isn't vertex-filtered, so it would count arcs from predecessors
         // a `GraphFilteredView` excludes, which then never arrive to decrement it to 0.
-        let mut in_degree: VertexMarks<usize> = VertexMarks::new(0);
+        let mut in_degree: VertexMarks<usize> = VertexMarks::with_len(view.id_bound(), 0);
         for vertex in view.ids() {
             for edge in view.edges().children_of(vertex) {
                 if view.vertex(edge.to).is_some() {
-                    in_degree.set(edge.to, *in_degree.get(edge.to) + 1);
+                    *in_degree.get_mut(edge.to) += 1;
                 }
             }
         }
 
-        let mut queue: VecDeque<VertexId<S::Id>> =
-            view.ids().filter(|&v| *in_degree.get(v) == 0).collect();
-        let mut order = Vec::new();
+        // Reuse `order` itself as the Kahn queue with a `head` cursor — no separate `VecDeque`.
+        let mut order: Vec<VertexId<S::Id>> = Vec::with_capacity(view.len());
+        order.extend(view.ids().filter(|&v| *in_degree.get(v) == 0));
 
-        while let Some(vertex) = queue.pop_front() {
-            order.push(vertex);
+        let mut head = 0;
+        while head < order.len() {
+            let vertex = order[head];
+            head += 1;
             for edge in view.edges().children_of(vertex) {
                 if view.vertex(edge.to).is_none() {
                     continue;
                 }
-                let remaining = *in_degree.get(edge.to) - 1;
-                in_degree.set(edge.to, remaining);
-                if remaining == 0 {
-                    queue.push_back(edge.to);
+                let deg = in_degree.get_mut(edge.to);
+                *deg -= 1;
+                if *deg == 0 {
+                    order.push(edge.to);
                 }
             }
         }

@@ -28,7 +28,7 @@ impl Bfs {
             return Err(VisitError::VertexNotFound);
         }
 
-        let mut marks = VertexMarks::new(Mark::Unvisited);
+        let mut marks = VertexMarks::with_len(view.id_bound(), Mark::Unvisited);
         let mut order = Vec::new();
         let mut queue = VecDeque::new();
 

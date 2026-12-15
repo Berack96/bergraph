@@ -1,10 +1,12 @@
 //! Priority-Flood visit, available for any graph, directed or undirected.
 
+use std::{cmp::Ordering, collections::VecDeque};
+
 use crate::{
     edges::GraphEdgeStorage,
     graph::GraphView,
     vertices::{UnsignedId, VertexId},
-    visits::{MinEntry, MinHeap4, VertexMarks, VisitError, VisitResult},
+    visits::{MinEntry, MinHeap4, VisitError, VisitResult},
 };
 
 /// Level a vertex is flooded at, and the vertex it was flooded from (`None` on a seed).
@@ -23,20 +25,26 @@ pub type Flooding<I> = Vec<(VertexId<I>, Flooded<I>)>;
 /// calls: each flood resets only the vertices the previous one reached.
 #[derive(Debug)]
 pub struct PriorityFloodBuffers<I: UnsignedId> {
-    visited: VertexMarks<bool>,
-    from: VertexMarks<Option<VertexId<I>>>,
+    visited: Vec<bool>,
+    from: Vec<Option<VertexId<I>>>,
     heap: MinHeap4<MinEntry<I>>,
-    drained: MinHeap4<MinEntry<I>>,
+    // Every vertex in `drained` shares the same current flood level, so storing only `VertexId<I>`
+    // shrinks entries 4x (4 bytes vs 16) and replaces `f64::total_cmp` with a single integer compare.
+    drained: MinHeap4<VertexId<I>>,
+    // Used by `visit_unordered_with`: O(1) FIFO queue for the drained level when tie-breaking by
+    // vertex id is not required (Barnes 2014 Priority-Flood).
+    drained_fifo: VecDeque<VertexId<I>>,
     reached: Vec<VertexId<I>>,
 }
 
 impl<I: UnsignedId> Default for PriorityFloodBuffers<I> {
     fn default() -> Self {
         Self {
-            visited: VertexMarks::new(false),
-            from: VertexMarks::new(None),
+            visited: Vec::new(),
+            from: Vec::new(),
             heap: MinHeap4::new(),
             drained: MinHeap4::new(),
+            drained_fifo: VecDeque::new(),
             reached: Vec::new(),
         }
     }
@@ -44,16 +52,51 @@ impl<I: UnsignedId> Default for PriorityFloodBuffers<I> {
 
 impl<I: UnsignedId> PriorityFloodBuffers<I> {
     fn prepare(&mut self, len: usize) {
-        for vertex in self.reached.drain(..) {
-            self.visited.set(vertex, false);
-            self.from.set(vertex, None);
+        if !self.reached.is_empty() {
+            if self.reached.len() * 4 >= self.visited.len() {
+                self.visited.fill(false);
+                self.from.fill(None);
+                self.reached.clear();
+            } else {
+                for vertex in self.reached.drain(..) {
+                    let idx = vertex.id();
+                    self.visited[idx] = false;
+                    self.from[idx] = None;
+                }
+            }
         }
-        if self.visited.marks.len() < len {
-            self.visited.marks.resize(len, false);
-            self.from.marks.resize(len, None);
+        if self.visited.len() < len {
+            self.visited.resize(len, false);
+            self.from.resize(len, None);
         }
         self.heap.clear();
         self.drained.clear();
+        self.drained_fifo.clear();
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn grow_to(&mut self, len: usize) {
+        self.visited.resize(len, false);
+        self.from.resize(len, None);
+    }
+
+    #[inline(always)]
+    fn is_visited(&self, vertex: VertexId<I>) -> bool {
+        self.visited.get(vertex.id()).copied().unwrap_or(false)
+    }
+
+    #[inline(always)]
+    fn mark<const TRACK_REACHED: bool>(&mut self, vertex: VertexId<I>, from: Option<VertexId<I>>) {
+        let idx = vertex.id();
+        if idx >= self.visited.len() {
+            self.grow_to(idx + 1);
+        }
+        self.visited[idx] = true;
+        self.from[idx] = from;
+        if TRACK_REACHED {
+            self.reached.push(vertex);
+        }
     }
 }
 
@@ -74,7 +117,7 @@ impl PriorityFlood {
         seeds: impl IntoIterator<Item = VertexId<S::Id>>,
         priority: impl Fn(VertexId<S::Id>) -> f64,
     ) -> VisitResult<Flooding<S::Id>> {
-        self.visit_with(&mut PriorityFloodBuffers::default(), view, seeds, priority)
+        self.run::<_, _, _, false>(&mut PriorityFloodBuffers::default(), view, seeds, priority)
     }
 
     /// Same as [`visit`](Self::visit), reusing `buffers` instead of allocating new ones.
@@ -89,55 +132,182 @@ impl PriorityFlood {
         seeds: impl IntoIterator<Item = VertexId<S::Id>>,
         priority: impl Fn(VertexId<S::Id>) -> f64,
     ) -> VisitResult<Flooding<S::Id>> {
+        self.run::<_, _, _, true>(buffers, view, seeds, priority)
+    }
+
+    /// Faster Priority-Flood that relaxes tie-breaking order within the same flood level.
+    ///
+    /// Opt-in optimization (Barnes 2014): vertices flooded at the current level are queued in a
+    /// plain FIFO `VecDeque` (O(1) push/pop) instead of a heap. Every vertex receives the exact
+    /// same flooded `level` as [`visit`](Self::visit), while vertices sharing the same level may
+    /// appear in an arbitrary order and with a different equal-level `from` parent.
+    ///
+    /// # Errors
+    ///
+    /// [`VisitError::VertexNotFound`] if a seed is not in `view`.
+    pub fn visit_unordered<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
+        &self,
+        view: &G,
+        seeds: impl IntoIterator<Item = VertexId<S::Id>>,
+        priority: impl Fn(VertexId<S::Id>) -> f64,
+    ) -> VisitResult<Flooding<S::Id>> {
+        self.run_unordered::<_, _, _, false>(
+            &mut PriorityFloodBuffers::default(),
+            view,
+            seeds,
+            priority,
+        )
+    }
+
+    /// Same as [`visit_unordered`](Self::visit_unordered), reusing `buffers` across calls.
+    ///
+    /// # Errors
+    ///
+    /// [`VisitError::VertexNotFound`] if a seed is not in `view`.
+    pub fn visit_unordered_with<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
+        &self,
+        buffers: &mut PriorityFloodBuffers<S::Id>,
+        view: &G,
+        seeds: impl IntoIterator<Item = VertexId<S::Id>>,
+        priority: impl Fn(VertexId<S::Id>) -> f64,
+    ) -> VisitResult<Flooding<S::Id>> {
+        self.run_unordered::<_, _, _, true>(buffers, view, seeds, priority)
+    }
+
+    fn run_unordered<
+        V: 'static,
+        S: GraphEdgeStorage,
+        G: GraphView<V, S>,
+        const TRACK_REACHED: bool,
+    >(
+        &self,
+        buffers: &mut PriorityFloodBuffers<S::Id>,
+        view: &G,
+        seeds: impl IntoIterator<Item = VertexId<S::Id>>,
+        priority: impl Fn(VertexId<S::Id>) -> f64,
+    ) -> VisitResult<Flooding<S::Id>> {
         buffers.prepare(view.id_bound());
 
         for seed in seeds {
             if view.vertex(seed).is_none() {
                 return Err(VisitError::VertexNotFound);
             }
-            if *buffers.visited.get(seed) {
+            if buffers.is_visited(seed) {
                 continue;
             }
             let level = priority(seed);
-            buffers.visited.set(seed, true);
-            buffers.from.set(seed, None);
-            buffers.reached.push(seed);
+            buffers.mark::<TRACK_REACHED>(seed, None);
             buffers.heap.push(MinEntry {
                 priority: level,
                 vertex: seed,
             });
         }
 
-        // Vertices flooded at the level being drained wait in a heap of their own: popping the
-        // lower top of the two gives the same order as one heap, with shorter sifts.
+        let mut drained_level = f64::NEG_INFINITY;
         let mut order = Vec::new();
-        while let Some(MinEntry {
-            priority: level,
-            vertex,
-        }) = match (buffers.heap.peek(), buffers.drained.peek()) {
-            (Some(raised), Some(lower)) if raised < lower => buffers.heap.pop(),
-            (_, Some(_)) => buffers.drained.pop(),
-            _ => buffers.heap.pop(),
-        } {
-            let from = *buffers.from.get(vertex);
+        loop {
+            let (level, vertex) = if let Some(v) = buffers.drained_fifo.pop_front() {
+                (drained_level, v)
+            } else if let Some(MinEntry {
+                priority: level,
+                vertex,
+            }) = buffers.heap.pop()
+            {
+                drained_level = level;
+                (level, vertex)
+            } else {
+                break;
+            };
+
+            let from = buffers.from[vertex.id()];
             order.push((vertex, Flooded { level, from }));
 
             for edge in view.edges().of(vertex) {
-                if *buffers.visited.get(edge.to) {
+                if buffers.is_visited(edge.to) {
+                    continue;
+                }
+                let p = priority(edge.to);
+                buffers.mark::<TRACK_REACHED>(edge.to, Some(vertex));
+                if p <= level {
+                    buffers.drained_fifo.push_back(edge.to);
+                } else {
+                    buffers.heap.push(MinEntry {
+                        priority: p,
+                        vertex: edge.to,
+                    });
+                }
+            }
+        }
+
+        Ok(order)
+    }
+
+    fn run<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>, const TRACK_REACHED: bool>(
+        &self,
+        buffers: &mut PriorityFloodBuffers<S::Id>,
+        view: &G,
+        seeds: impl IntoIterator<Item = VertexId<S::Id>>,
+        priority: impl Fn(VertexId<S::Id>) -> f64,
+    ) -> VisitResult<Flooding<S::Id>> {
+        buffers.prepare(view.id_bound());
+
+        for seed in seeds {
+            if view.vertex(seed).is_none() {
+                return Err(VisitError::VertexNotFound);
+            }
+            if buffers.is_visited(seed) {
+                continue;
+            }
+            let level = priority(seed);
+            buffers.mark::<TRACK_REACHED>(seed, None);
+            buffers.heap.push(MinEntry {
+                priority: level,
+                vertex: seed,
+            });
+        }
+
+        // Vertices flooded at the level being drained wait in a compact `VertexId` heap of their
+        // own: every entry in `drained` has bit-identical `drained_level`, so comparing against
+        // `heap.peek()` gives the exact same order as one heap with shorter, smaller sifts.
+        let mut drained_level = f64::NEG_INFINITY;
+        let mut order = Vec::new();
+        loop {
+            let (level, vertex) = match (buffers.heap.peek(), buffers.drained.peek()) {
+                (Some(raised), Some(&lower))
+                    if raised
+                        .priority
+                        .total_cmp(&drained_level)
+                        .then_with(|| raised.vertex.cmp(&lower))
+                        == Ordering::Less =>
+                {
+                    let entry = buffers.heap.pop().expect("peeked Some");
+                    (entry.priority, entry.vertex)
+                }
+                (_, Some(_)) => (drained_level, buffers.drained.pop().expect("peeked Some")),
+                (Some(_), None) => {
+                    let entry = buffers.heap.pop().expect("peeked Some");
+                    drained_level = entry.priority;
+                    (entry.priority, entry.vertex)
+                }
+                (None, None) => break,
+            };
+
+            let from = buffers.from[vertex.id()];
+            order.push((vertex, Flooded { level, from }));
+
+            for edge in view.edges().of(vertex) {
+                if buffers.is_visited(edge.to) {
                     continue;
                 }
                 let next_level = priority(edge.to).max(level);
-                buffers.visited.set(edge.to, true);
-                buffers.from.set(edge.to, Some(vertex));
-                buffers.reached.push(edge.to);
-                let entry = MinEntry {
-                    priority: next_level,
-                    vertex: edge.to,
-                };
-                if next_level == level {
-                    buffers.drained.push(entry);
+                buffers.mark::<TRACK_REACHED>(edge.to, Some(vertex));
+                if next_level.to_bits() == level.to_bits() {
+                    buffers.drained.push(edge.to);
                 } else {
-                    buffers.heap.push(entry);
+                    buffers.heap.push(MinEntry {
+                        priority: next_level,
+                        vertex: edge.to,
+                    });
                 }
             }
         }
