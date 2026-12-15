@@ -1,7 +1,5 @@
 //! Breadth-first visit, available for any graph, directed or undirected.
 
-use std::collections::VecDeque;
-
 use crate::{
     edges::GraphEdgeStorage,
     graph::GraphView,
@@ -29,18 +27,18 @@ impl Bfs {
         }
 
         let mut marks = VertexMarks::with_len(view.id_bound(), Mark::Unvisited);
-        let mut order = Vec::new();
-        let mut queue = VecDeque::new();
-
+        // Reuse `order` itself as the BFS queue with a `head` cursor — no separate `VecDeque`.
+        let mut order = vec![start];
         marks.set(start, Mark::Visited);
-        queue.push_back(start);
 
-        while let Some(current) = queue.pop_front() {
-            order.push(current);
+        let mut head = 0;
+        while head < order.len() {
+            let current = order[head];
+            head += 1;
             for edge in view.edges().of(current) {
                 if *marks.get(edge.to) == Mark::Unvisited {
                     marks.set(edge.to, Mark::Visited);
-                    queue.push_back(edge.to);
+                    order.push(edge.to);
                 }
             }
         }
