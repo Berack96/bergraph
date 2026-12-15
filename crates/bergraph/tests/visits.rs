@@ -5,8 +5,8 @@ use bergraph::graph_visit::{
     AStar, AllSimplePaths, ArticulationPoints, BellmanFord, BetweennessCentrality, Bfs, BfsToAny,
     BiconnectedComponents, Bipartite, Bridges, ConnectedComponents, CycleDetection, Dfs, Dijkstra,
     DijkstraReached, Eccentricity, EulerianTrail, Flooded, MaxFlow, MinimumSpanningTree,
-    MultiSourceBfs, MultiSourceDijkstra, PriorityFlood, Reached, SearchBuffers,
-    StronglyConnectedComponents, TopologicalSort, TransitiveClosure, VisitError,
+    MultiSourceBfs, MultiSourceDijkstra, PriorityFlood, PriorityFloodBuffers, Reached,
+    SearchBuffers, StronglyConnectedComponents, TopologicalSort, TransitiveClosure, VisitError,
 };
 
 #[test]
@@ -1556,6 +1556,25 @@ fn priority_flood_interleaves_raised_and_drained_vertices_by_id_on_one_level() {
             (f, flooded(1.0, Some(a))),
         ]
     );
+}
+
+#[test]
+fn priority_flood_buffers_reused_across_floods_give_the_same_results() {
+    let mut graph = GraphBuilder::<f64, ()>::new().build();
+    let a = graph.add_vertex(0.0);
+    let b = graph.add_vertex(2.0);
+    let c = graph.add_vertex(1.0);
+    let d = graph.add_vertex(3.0);
+    graph.edges_mut().add_edge(a, b, ());
+    graph.edges_mut().add_edge(b, c, ());
+    graph.edges_mut().add_edge(c, d, ());
+    let height = |id| *graph.vertex(id).unwrap();
+    let mut buffers = PriorityFloodBuffers::default();
+
+    let first = PriorityFlood.visit_with(&mut buffers, &graph, [a], height);
+    assert_eq!(first, PriorityFlood.visit(&graph, [a], height));
+    let second = PriorityFlood.visit_with(&mut buffers, &graph, [d], height);
+    assert_eq!(second, PriorityFlood.visit(&graph, [d], height));
 }
 
 #[test]
