@@ -8,6 +8,10 @@ use crate::{edges::GraphEdgeStorage, graph::GraphView, vertices::VertexId, visit
 /// reported once, in an arbitrary direction (undirected edges have no canonical one).
 pub type BridgeEdges<I> = Vec<(VertexId<I>, VertexId<I>)>;
 
+/// One entry per bridge: `(from, to, edge_key)` of an edge whose removal would split its component
+/// in two. Each is reported once, in an arbitrary direction.
+pub type BridgeEdgeKeys<I, K> = Vec<(VertexId<I>, VertexId<I>, K)>;
+
 /// Finds every bridge in the view: an edge that is the only path between the two components
 /// it would split into if removed.
 #[derive(Debug, Clone, Copy)]
@@ -19,6 +23,19 @@ impl Bridges {
         &self,
         view: &G,
     ) -> BridgeEdges<S::Id> {
+        tarjan_low_link(view)
+            .0
+            .into_iter()
+            .map(|(a, b, _)| (a, b))
+            .collect()
+    }
+
+    /// Same as [`visit`](Self::visit), also returning each bridge's [`GraphEdgeStorage::EdgeKey`],
+    /// avoiding a neighbor scan to recover the edge id.
+    pub fn visit_edges<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
+        &self,
+        view: &G,
+    ) -> BridgeEdgeKeys<S::Id, S::EdgeKey> {
         tarjan_low_link(view).0
     }
 }
@@ -41,16 +58,17 @@ impl ArticulationPoints {
 /// Tarjan's low-link DFS, run once for both [`Bridges`] and [`ArticulationPoints`]: they
 /// examine the exact same DFS tree, just under different conditions on the same `disc`/`low`
 /// values, so there is no reason to walk the graph twice.
+#[allow(clippy::type_complexity)]
 fn tarjan_low_link<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
     view: &G,
-) -> (BridgeEdges<S::Id>, Vec<VertexId<S::Id>>) {
+) -> (BridgeEdgeKeys<S::Id, S::EdgeKey>, Vec<VertexId<S::Id>>) {
     let bound = view.id_bound();
     let mut disc: VertexMarks<Option<u32>> = VertexMarks::with_len(bound, None);
     let mut low: VertexMarks<u32> = VertexMarks::with_len(bound, 0);
     let mut is_cut: VertexMarks<bool> = VertexMarks::with_len(bound, false);
     let mut timer = 0u32;
     let mut bridges = Vec::new();
-    let mut neighbor_buf: Vec<VertexId<S::Id>> = Vec::new();
+    let mut neighbor_buf: Vec<(VertexId<S::Id>, S::EdgeKey)> = Vec::new();
     let mut stack = Vec::new();
 
     for root in view.ids() {
@@ -63,21 +81,21 @@ fn tarjan_low_link<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
         let mut root_children = 0u32;
 
         let start = neighbor_buf.len();
-        neighbor_buf.extend(view.edges().of(root).map(|e| e.to));
+        neighbor_buf.extend(view.edges().of(root).map(|e| (e.to, e.key)));
         let end = neighbor_buf.len();
         stack.push((root, None, start, end, start));
 
         while let Some((vertex, parent, start, end, mut index)) = stack.pop() {
             if index >= end {
                 neighbor_buf.truncate(start);
-                if let Some(p) = parent {
+                if let Some((p, p_edge)) = parent {
                     let child_low = *low.get(vertex);
                     low.set(p, (*low.get(p)).min(child_low));
                     let parent_disc = disc
                         .get(p)
                         .expect("a parent is discovered before its child");
                     if child_low > parent_disc {
-                        bridges.push((p, vertex));
+                        bridges.push((p, vertex, p_edge));
                     }
                     if p != root && child_low >= parent_disc {
                         is_cut.set(p, true);
@@ -86,9 +104,9 @@ fn tarjan_low_link<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
                 continue;
             }
 
-            let next = neighbor_buf[index];
+            let (next, edge_key) = neighbor_buf[index];
             index += 1;
-            if Some(next) == parent {
+            if parent.is_some_and(|(p, _)| p == next) {
                 stack.push((vertex, parent, start, end, index));
             } else if let Some(next_disc) = *disc.get(next) {
                 low.set(vertex, (*low.get(vertex)).min(next_disc));
@@ -101,10 +119,16 @@ fn tarjan_low_link<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
                 low.set(next, timer);
                 timer += 1;
                 let next_start = neighbor_buf.len();
-                neighbor_buf.extend(view.edges().of(next).map(|e| e.to));
+                neighbor_buf.extend(view.edges().of(next).map(|e| (e.to, e.key)));
                 let next_end = neighbor_buf.len();
                 stack.push((vertex, parent, start, end, index));
-                stack.push((next, Some(vertex), next_start, next_end, next_start));
+                stack.push((
+                    next,
+                    Some((vertex, edge_key)),
+                    next_start,
+                    next_end,
+                    next_start,
+                ));
             }
         }
 

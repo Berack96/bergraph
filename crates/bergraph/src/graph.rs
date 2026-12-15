@@ -4,8 +4,8 @@
 use bergraph_derive::serde_feature;
 
 use crate::{
-    edges::{EdgeView, GraphEdgeStorage, GraphEdgeStorageMut},
-    vertices::VertexId,
+    edges::{AdjCsr, CsrError, EdgeView, GraphEdgeStorage, GraphEdgeStorageMut, MaybeSerde},
+    vertices::{UnsignedId, VertexId},
     views::GraphFilteredView,
 };
 
@@ -98,6 +98,58 @@ impl<V, S: GraphEdgeStorage> Graph<V, S> {
         FE: Fn(&EdgeView<'_, S::Edge, S::Id, S::EdgeKey>) -> bool,
     {
         GraphFilteredView::new(self, filter_vertices, filter_edges)
+    }
+}
+
+#[allow(private_bounds)]
+impl<I, EI> Graph<(), AdjCsr<(), I, EI>>
+where
+    I: UnsignedId + MaybeSerde,
+    EI: UnsignedId + MaybeSerde,
+{
+    /// Materializes the vertices and undirected edges exposed by `view` into a compact
+    /// [`AdjCsr`]-backed graph with dense vertex ids `0..k`, returning the graph and the
+    /// mapping from compact vertex id back to the original [`VertexId`] in `view`.
+    ///
+    /// Useful before running whole-graph visits (such as `Bridges` or `ConnectedComponents`) on
+    /// a sparse [`GraphFilteredView`], so those visits allocate and scan `O(k)` instead of
+    /// `O(view.id_bound())`. Each undirected pair `(u, v)` with `u != v` is emitted once
+    /// (keeping `v > u`).
+    ///
+    /// # Errors
+    ///
+    /// The [`CsrError`] of [`AdjCsr::undirected`] if the vertex or edge count does not fit `I`
+    /// or `EI`.
+    #[allow(clippy::type_complexity)]
+    pub fn compact_csr_undirected<V, S, G>(view: &G) -> Result<(Self, Vec<VertexId<I>>), CsrError>
+    where
+        V: 'static,
+        S: GraphEdgeStorage<Id = I>,
+        G: GraphView<V, S>,
+    {
+        let mut original = Vec::new();
+        let mut local = vec![usize::MAX; view.id_bound()];
+        for v in view.ids() {
+            let idx = v.id();
+            if idx >= local.len() {
+                local.resize(idx + 1, usize::MAX);
+            }
+            local[idx] = original.len();
+            original.push(v);
+        }
+        let mut edges = Vec::new();
+        for (u, &orig_u) in original.iter().enumerate() {
+            for edge in view.edges().of(orig_u) {
+                if edge.to > orig_u {
+                    let v = local[edge.to.id()];
+                    if v != usize::MAX {
+                        edges.push((VertexId::new(u), VertexId::new(v), ()));
+                    }
+                }
+            }
+        }
+        let (csr, _) = AdjCsr::undirected(original.len(), &edges)?;
+        Ok((Self::new(vec![(); original.len()], csr), original))
     }
 }
 

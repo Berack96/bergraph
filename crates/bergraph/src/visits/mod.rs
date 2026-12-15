@@ -37,7 +37,7 @@ pub use bfs::Bfs;
 pub use bfs_to_any::BfsToAny;
 pub use biconnected::{BiconnectedComponents, BiconnectedEdges};
 pub use bipartite::{Bipartite, Bipartition};
-pub use bridges::{ArticulationPoints, BridgeEdges, Bridges};
+pub use bridges::{ArticulationPoints, BridgeEdgeKeys, BridgeEdges, Bridges};
 pub use centrality::{BetweennessCentrality, Centrality};
 pub use connected_components::{Components, ConnectedComponents};
 pub use cycle::CycleDetection;
