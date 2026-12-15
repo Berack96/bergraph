@@ -48,8 +48,9 @@ impl StronglyConnectedComponents {
             let n_end = neighbor_buf.len();
             dfs_stack.push((start, n_start, n_end, n_start));
 
-            while let Some((vertex, n_start, n_end, mut cursor)) = dfs_stack.pop() {
-                if cursor >= n_end {
+            while let Some(&mut (vertex, n_start, n_end, ref mut cursor)) = dfs_stack.last_mut() {
+                if *cursor >= n_end {
+                    dfs_stack.pop();
                     neighbor_buf.truncate(n_start);
                     let v_low = *low.get(vertex);
                     if Some(v_low) == *disc.get(vertex) {
@@ -70,9 +71,8 @@ impl StronglyConnectedComponents {
                     continue;
                 }
 
-                let child = neighbor_buf[cursor];
-                cursor += 1;
-                dfs_stack.push((vertex, n_start, n_end, cursor));
+                let child = neighbor_buf[*cursor];
+                *cursor += 1;
 
                 if let Some(child_disc) = *disc.get(child) {
                     if *on_stack.get(child) {
