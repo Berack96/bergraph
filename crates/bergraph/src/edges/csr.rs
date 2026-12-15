@@ -8,6 +8,8 @@ use crate::{
     vertices::{UnsignedId, VertexId},
 };
 
+type ReverseEdges<VI, EI> = Vec<(VertexId<VI>, EdgeId<EI>)>;
+
 /// Static Compressed Sparse Row storage, built once from a full edge list. An edge's position in
 /// the packed arrays is its [`EdgeId`]; its data `E` is stored there too, free when `E = ()`.
 #[derive(Debug, Clone)]
@@ -22,7 +24,7 @@ pub struct AdjCsr<E = (), VI: UnsignedId = u32, EI: UnsignedId = u32> {
     #[cfg_attr(feature = "serde", serde(skip))]
     in_offsets: Vec<EI>,
     #[cfg_attr(feature = "serde", serde(skip))]
-    in_edges: Vec<EdgeId<EI>>,
+    in_edges: ReverseEdges<VI, EI>,
 }
 
 /// The serialized arrays of an [`AdjCsr`], checked by its `TryFrom` before they become one.
@@ -85,7 +87,7 @@ impl<E, VI: UnsignedId, EI: UnsignedId> TryFrom<CsrArrays<E, VI, EI>> for AdjCsr
             }
         }
         let (in_offsets, in_edges) = if twins.is_empty() {
-            Self::reverse_index(vertex_count, &targets)
+            Self::reverse_index(vertex_count, &offsets, &targets)
         } else {
             (Vec::new(), Vec::new())
         };
@@ -276,7 +278,7 @@ impl<E, VI: UnsignedId, EI: UnsignedId> AdjCsr<E, VI, EI> {
         }
 
         let (in_offsets, in_edges) = if with_reverse_index {
-            Self::reverse_index(vertex_count, &targets)
+            Self::reverse_index(vertex_count, &offsets, &targets)
         } else {
             (Vec::new(), Vec::new())
         };
@@ -377,7 +379,7 @@ impl<E, VI: UnsignedId, EI: UnsignedId> AdjCsr<E, VI, EI> {
             inputs.iter().map(|&input| edges[input].2.clone()).collect()
         };
         let (in_offsets, in_edges) = if !undirected && with_reverse_index {
-            Self::reverse_index(vertex_count, &targets)
+            Self::reverse_index(vertex_count, &offsets_ei, &targets)
         } else {
             (Vec::new(), Vec::new())
         };
@@ -392,38 +394,37 @@ impl<E, VI: UnsignedId, EI: UnsignedId> AdjCsr<E, VI, EI> {
         Ok((csr, ids))
     }
 
-    /// Counting sort of the edge ids by target: the incoming edges of each vertex, in id order.
-    fn reverse_index(vertex_count: usize, targets: &[VertexId<VI>]) -> (Vec<EI>, Vec<EdgeId<EI>>) {
-        let mut offsets = vec![0usize; vertex_count + 1];
+    /// Counting sort of the incoming `(source, edge_id)` pairs by target, in edge id order.
+    fn reverse_index(
+        vertex_count: usize,
+        offsets: &[EI],
+        targets: &[VertexId<VI>],
+    ) -> (Vec<EI>, ReverseEdges<VI, EI>) {
+        let mut in_offsets = vec![0usize; vertex_count + 1];
         for to in targets {
-            offsets[to.id() + 1] += 1;
+            in_offsets[to.id() + 1] += 1;
         }
-        for i in 1..offsets.len() {
-            offsets[i] += offsets[i - 1];
+        for i in 1..in_offsets.len() {
+            in_offsets[i] += in_offsets[i - 1];
         }
-        let offsets_ei: Vec<EI> = offsets
+        let in_offsets_ei: Vec<EI> = in_offsets
             .iter()
             .map(|&offset| EI::try_from_usize(offset).expect("offsets never exceed the edge count"))
             .collect();
-        let mut cursor = offsets;
-        let mut edges = vec![EdgeId::new(0); targets.len()];
-        for (edge, to) in targets.iter().enumerate() {
-            let to_id = to.id();
-            let pos = cursor[to_id];
-            cursor[to_id] = pos + 1;
-            edges[pos] = EdgeId::new(edge);
+        let mut cursor = in_offsets;
+        let mut edges = vec![(VertexId::new(0), EdgeId::new(0)); targets.len()];
+        for (from_idx, w) in offsets.windows(2).enumerate() {
+            let from = VertexId::new(from_idx);
+            let start = w[0].to_usize();
+            let end = w[1].to_usize();
+            for (offset, to) in targets[start..end].iter().enumerate() {
+                let to_id = to.id();
+                let pos = cursor[to_id];
+                cursor[to_id] = pos + 1;
+                edges[pos] = (from, EdgeId::new(start + offset));
+            }
         }
-        (offsets_ei, edges)
-    }
-
-    /// The vertex whose outgoing range holds `edge`.
-    #[inline]
-    fn source_of(&self, edge: usize) -> VertexId<VI> {
-        VertexId::new(
-            self.offsets
-                .partition_point(|offset| offset.to_usize() <= edge)
-                - 1,
-        )
+        (in_offsets_ei, edges)
     }
 
     #[inline]
@@ -524,10 +525,7 @@ impl<E: 'static + MaybeSerde, VI: UnsignedId + MaybeSerde, EI: UnsignedId + Mayb
         let has_twins = !self.twins.is_empty();
         let directed = self.in_edges[Self::range_in(&self.in_offsets, id)]
             .iter()
-            .map(move |edge| {
-                let e = edge.id();
-                EdgeView::new(self.source_of(e), id, &self.data[e], *edge)
-            });
+            .map(move |&(from, edge)| EdgeView::new(from, id, &self.data[edge.id()], edge));
         let twins = if has_twins { self.range_of(id) } else { 0..0 }.map(move |edge| {
             let twin = self.twins[edge];
             EdgeView::new(self.targets[edge], id, &self.data[twin.id()], twin)
