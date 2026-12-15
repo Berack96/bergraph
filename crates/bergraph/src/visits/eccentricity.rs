@@ -3,8 +3,6 @@
 //! contributes no distance, so on a disconnected graph each vertex's eccentricity is the
 //! farthest distance within its own reach, not infinity.
 
-use std::collections::VecDeque;
-
 use crate::{edges::GraphEdgeStorage, graph::GraphView, vertices::VertexId, visits::VertexMarks};
 
 /// One entry per vertex, its eccentricity: the greatest shortest-path distance from it to any
@@ -23,11 +21,11 @@ impl Eccentricity {
         view: &G,
     ) -> (Eccentricities<S::Id>, Option<u32>) {
         let bound = view.id_bound();
-        let mut eccentricities = Vec::with_capacity(view.len());
+        let mut eccentricities = Vec::new();
         let mut diameter = None;
         let mut stamp: VertexMarks<u32> = VertexMarks::with_len(bound, 0);
         let mut distance: VertexMarks<u32> = VertexMarks::with_len(bound, 0);
-        let mut queue = VecDeque::new();
+        let mut queue = Vec::new();
         let mut run = 0u32;
 
         for source in view.ids() {
@@ -40,16 +38,20 @@ impl Eccentricity {
 
             stamp.set(source, run);
             distance.set(source, 0);
-            queue.push_back(source);
+            queue.clear();
+            queue.push(source);
 
-            while let Some(v) = queue.pop_front() {
+            let mut head = 0;
+            while head < queue.len() {
+                let v = queue[head];
+                head += 1;
                 let dv = *distance.get(v);
                 farthest = farthest.max(dv);
                 for edge in view.edges().of(v) {
                     if *stamp.get(edge.to) != run {
                         stamp.set(edge.to, run);
                         distance.set(edge.to, dv + 1);
-                        queue.push_back(edge.to);
+                        queue.push(edge.to);
                     }
                 }
             }
