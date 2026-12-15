@@ -106,22 +106,31 @@ impl<M: Clone> VertexMarks<M> {
         }
     }
 
+    #[cold]
+    #[inline(never)]
+    fn grow_to(&mut self, len: usize) {
+        self.marks.resize(len, self.default.clone());
+    }
+
+    #[inline(always)]
     pub fn get<I: UnsignedId>(&self, id: VertexId<I>) -> &M {
         self.marks.get(id.id()).unwrap_or(&self.default)
     }
 
+    #[inline(always)]
     pub fn set<I: UnsignedId>(&mut self, id: VertexId<I>, mark: M) {
         let idx = id.id();
         if idx >= self.marks.len() {
-            self.marks.resize(idx + 1, self.default.clone());
+            self.grow_to(idx + 1);
         }
         self.marks[idx] = mark;
     }
 
+    #[inline(always)]
     pub fn get_mut<I: UnsignedId>(&mut self, id: VertexId<I>) -> &mut M {
         let idx = id.id();
         if idx >= self.marks.len() {
-            self.marks.resize(idx + 1, self.default.clone());
+            self.grow_to(idx + 1);
         }
         &mut self.marks[idx]
     }
