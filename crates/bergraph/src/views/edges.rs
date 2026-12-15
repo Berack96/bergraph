@@ -82,6 +82,7 @@ where
         self.all().count()
     }
 
+    #[inline]
     fn of(
         &self,
         id: VertexId<S::Id>,
@@ -123,6 +124,7 @@ where
     FV: Fn(VertexId<S::Id>, &V) -> bool,
     FE: Fn(&EdgeView<'_, S::Edge, S::Id, S::EdgeKey>) -> bool,
 {
+    #[inline]
     fn children_of(
         &self,
         id: VertexId<S::Id>,
@@ -137,6 +139,7 @@ where
             .flatten()
     }
 
+    #[inline]
     fn parents_of(
         &self,
         id: VertexId<S::Id>,

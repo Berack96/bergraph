@@ -46,6 +46,7 @@ impl<E: 'static + MaybeSerde, I: UnsignedId + MaybeSerde> GraphEdgeStorage for A
     type Id = I;
     type EdgeKey = ();
 
+    #[inline]
     fn of(&self, id: VertexId<I>) -> impl Iterator<Item = EdgeView<'_, E, I>> {
         let vert_id = id.id();
         self.edges
@@ -81,6 +82,7 @@ impl<E: 'static + MaybeSerde, I: UnsignedId + MaybeSerde> GraphEdgeStorage for A
         self.edge_count
     }
 
+    #[inline]
     fn count_of(&self, id: VertexId<I>) -> usize {
         self.edges.get(id.id()).map_or(0, |edges| edges.len())
     }
@@ -139,22 +141,27 @@ impl<E: 'static + MaybeSerde, I: UnsignedId + MaybeSerde> GraphEdgeStorageMut fo
     }
 
     fn add_all(&mut self, from: VertexId<I>, edges: impl IntoIterator<Item = (VertexId<I>, E)>) {
-        let iter = edges.into_iter();
+        let mut iter = edges.into_iter();
+        let Some((first_to, first_data)) = iter.next() else {
+            return;
+        };
         let from_id = from.id();
+        if from_id + 1 > self.edges.len() {
+            self.edges.resize_with(from_id + 1, Vec::new);
+        }
+        let list = &mut self.edges[from_id];
         let (lower, _) = iter.size_hint();
-        if lower > 0 {
-            if from_id + 1 > self.edges.len() {
-                self.edges.resize_with(from_id + 1, Vec::new);
-            }
-            self.edges[from_id].reserve(lower);
-        }
+        list.reserve(lower + 1);
+        list.push(EdgeSimple {
+            to: first_to,
+            data: first_data,
+        });
+        let mut added = 1usize;
         for (to, data) in iter {
-            if from_id + 1 > self.edges.len() {
-                self.edges.resize_with(from_id + 1, Vec::new);
-            }
-            self.edges[from_id].push(EdgeSimple { to, data });
-            self.edge_count += 1;
+            list.push(EdgeSimple { to, data });
+            added += 1;
         }
+        self.edge_count += added;
     }
 
     fn remove_all(&mut self, from: VertexId<I>) -> Vec<(VertexId<I>, E)> {

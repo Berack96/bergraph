@@ -48,6 +48,7 @@ where
     FV: Fn(VertexId<S::Id>, &V) -> bool,
     FE: Fn(&EdgeView<'_, S::Edge, S::Id, S::EdgeKey>) -> bool,
 {
+    #[inline]
     fn vertex(&self, id: VertexId<S::Id>) -> Option<&V> {
         self.graph
             .vertex(id)
@@ -62,6 +63,7 @@ where
         self.ids().next().is_none()
     }
 
+    #[inline]
     fn edges(&self) -> &EdgeFilteredView<'a, V, S, FV, FE> {
         &self.edges
     }
@@ -77,6 +79,7 @@ where
             })
     }
 
+    #[inline]
     fn id_bound(&self) -> usize {
         self.graph.vertices.len()
     }

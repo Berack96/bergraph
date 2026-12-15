@@ -55,19 +55,20 @@ impl<E: 'static, I: UnsignedId> AdjMatrix<E, I> {
         if min_size <= self.size {
             return;
         }
+        let new_size = self.size.saturating_mul(2).max(min_size);
         let old_size = self.size;
         let mut old_cells = std::mem::take(&mut self.cells);
-        let mut new_cells: Vec<Option<E>> = Vec::with_capacity(min_size * min_size);
-        new_cells.resize_with(min_size * min_size, || None);
+        let mut new_cells: Vec<Option<E>> = Vec::with_capacity(new_size * new_size);
+        new_cells.resize_with(new_size * new_size, || None);
         for row in 0..old_size {
             let src = &mut old_cells[row * old_size..(row + 1) * old_size];
-            let dst = &mut new_cells[row * min_size..row * min_size + old_size];
+            let dst = &mut new_cells[row * new_size..row * new_size + old_size];
             for (d, s) in dst.iter_mut().zip(src.iter_mut()) {
                 *d = s.take();
             }
         }
         self.cells = new_cells;
-        self.size = min_size;
+        self.size = new_size;
     }
 }
 
@@ -129,7 +130,14 @@ impl<E: 'static + MaybeSerde, I: UnsignedId + MaybeSerde> GraphEdgeStorage for A
     }
 
     fn count_of(&self, id: VertexId<I>) -> usize {
-        self.of(id).count()
+        let row = id.id();
+        if row >= self.size {
+            return 0;
+        }
+        self.cells[row * self.size..(row + 1) * self.size]
+            .iter()
+            .filter(|cell| cell.is_some())
+            .count()
     }
 }
 
@@ -212,7 +220,13 @@ impl<E: 'static + MaybeSerde, I: UnsignedId + MaybeSerde> GraphEdgeStorageDirect
     }
 
     fn count_incoming(&self, id: VertexId<I>) -> usize {
-        self.parents_of(id).count()
+        let col = id.id();
+        if col >= self.size {
+            return 0;
+        }
+        (0..self.size)
+            .filter(|&row| self.cells[row * self.size + col].is_some())
+            .count()
     }
 
     fn count_outgoing(&self, id: VertexId<I>) -> usize {
