@@ -39,17 +39,17 @@ impl CycleDetection {
             let n_end = neighbor_buf.len();
             stack.push((n_start, n_end, n_start));
 
-            while let Some((n_start, n_end, mut index)) = stack.pop() {
-                if index >= n_end {
+            while let Some(&mut (n_start, n_end, ref mut index)) = stack.last_mut() {
+                if *index >= n_end {
+                    stack.pop();
                     neighbor_buf.truncate(n_start);
                     let finished = path.pop().expect("a pushed vertex is always on the path");
                     colors.set(finished, Color::Black);
                     continue;
                 }
 
-                let next = neighbor_buf[index];
-                index += 1;
-                stack.push((n_start, n_end, index));
+                let next = neighbor_buf[*index];
+                *index += 1;
 
                 match *colors.get(next) {
                     Color::White => {

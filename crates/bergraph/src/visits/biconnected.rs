@@ -44,8 +44,9 @@ impl BiconnectedComponents {
             let end = neighbor_buf.len();
             stack.push((root, None::<VertexId<S::Id>>, start, end, start));
 
-            while let Some((vertex, parent, start, end, mut index)) = stack.pop() {
-                if index >= end {
+            while let Some(&mut (vertex, parent, start, end, ref mut index)) = stack.last_mut() {
+                if *index >= end {
+                    stack.pop();
                     neighbor_buf.truncate(start);
                     if let Some(p) = parent {
                         let child_low = *low.get(vertex);
@@ -70,17 +71,16 @@ impl BiconnectedComponents {
                     continue;
                 }
 
-                let next = neighbor_buf[index];
-                index += 1;
+                let next = neighbor_buf[*index];
+                *index += 1;
 
                 if next == vertex {
                     // A self-loop lies on no cycle with any other edge: it forms its own
                     // singleton component, same as a bridge, rather than being dropped because
                     // it's trivially "already discovered" (it's its own ancestor).
                     components.push(vec![(vertex, vertex)]);
-                    stack.push((vertex, parent, start, end, index));
                 } else if Some(next) == parent {
-                    stack.push((vertex, parent, start, end, index));
+                    continue;
                 } else if let Some(next_disc) = *disc.get(next) {
                     // Only a genuine back edge to an ancestor lowers `low`; an already-visited
                     // descendant reached through the mirrored arc of an undirected edge (whose
@@ -91,7 +91,6 @@ impl BiconnectedComponents {
                         low.set(vertex, (*low.get(vertex)).min(next_disc));
                         edge_stack.push((vertex, next));
                     }
-                    stack.push((vertex, parent, start, end, index));
                 } else {
                     disc.set(next, Some(timer));
                     low.set(next, timer);
@@ -100,7 +99,6 @@ impl BiconnectedComponents {
                     let next_start = neighbor_buf.len();
                     neighbor_buf.extend(view.edges().of(next).map(|e| e.to));
                     let next_end = neighbor_buf.len();
-                    stack.push((vertex, parent, start, end, index));
                     stack.push((next, Some(vertex), next_start, next_end, next_start));
                 }
             }

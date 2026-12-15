@@ -50,17 +50,17 @@ impl<I: UnsignedId> AllSimplePaths<I> {
             view.edges().children_of(start).map(|e| e.to).collect();
         let mut stack = vec![(0usize, neighbor_buf.len(), 0usize)];
 
-        while let Some((n_start, n_end, mut index)) = stack.pop() {
-            if index >= n_end {
+        while let Some(&mut (n_start, n_end, ref mut index)) = stack.last_mut() {
+            if *index >= n_end {
+                stack.pop();
                 neighbor_buf.truncate(n_start);
                 let finished = path.pop().expect("a pushed vertex is always on the path");
                 on_path.set(finished, false);
                 continue;
             }
 
-            let next = neighbor_buf[index];
-            index += 1;
-            stack.push((n_start, n_end, index));
+            let next = neighbor_buf[*index];
+            *index += 1;
 
             if *on_path.get(next) {
                 continue;
