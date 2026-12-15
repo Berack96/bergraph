@@ -39,7 +39,8 @@ impl MultiSourceBfs {
         view: &G,
         sources: impl IntoIterator<Item = VertexId<S::Id>>,
     ) -> VisitResult<Reaching<S::Id>> {
-        let mut marks: VertexMarks<Option<Reached<S::Id>>> = VertexMarks::new(None);
+        let mut marks: VertexMarks<Option<Reached<S::Id>>> =
+            VertexMarks::with_len(view.id_bound(), None);
         let mut queue = VecDeque::new();
         let mut order = Vec::new();
 

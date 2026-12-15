@@ -311,3 +311,88 @@ fn places_each_edge_data_on_its_own_edge_from_unsorted_input() {
     }
     assert_eq!(csr.get(&v(0), &v(1)), Some(&Km(2.0)));
 }
+
+#[test]
+fn directed_forward_only_supports_outgoing_and_falls_back_for_parents() {
+    let edges = [
+        (v(2), v(0), Km(3.0)),
+        (v(0), v(1), Km(1.5)),
+        (v(0), v(2), Km(2.5)),
+    ];
+    let (full, full_ids) = AdjCsr::<Km>::directed(3, &edges).unwrap();
+    let (fwd, fwd_ids) = AdjCsr::<Km>::directed_forward_only(3, &edges).unwrap();
+
+    assert_eq!(fwd_ids, full_ids);
+    assert_eq!(fwd.count(), full.count());
+    for i in 0..3 {
+        let u = v(i);
+        let full_out: Vec<_> = full.of(u).map(|e| (e.from, e.to, e.data, e.key)).collect();
+        let fwd_out: Vec<_> = fwd.of(u).map(|e| (e.from, e.to, e.data, e.key)).collect();
+        assert_eq!(fwd_out, full_out);
+
+        let full_in: Vec<_> = full
+            .parents_of(u)
+            .map(|e| (e.from, e.to, e.data, e.key))
+            .collect();
+        let fwd_in: Vec<_> = fwd
+            .parents_of(u)
+            .map(|e| (e.from, e.to, e.data, e.key))
+            .collect();
+        assert_eq!(fwd_in, full_in);
+        assert_eq!(fwd.count_incoming(u), full.count_incoming(u));
+    }
+}
+
+#[test]
+fn directed_from_sorted_matches_directed_and_rejects_unsorted_input() {
+    // Vertex 1 has no outgoing edges, vertex 3 has no outgoing edges: tests gaps and tail fill.
+    let sorted = [
+        (v(0), v(2), Km(1.0)),
+        (v(0), v(3), Km(2.0)),
+        (v(2), v(1), Km(3.5)),
+    ];
+    let (expected, _) = AdjCsr::<Km>::directed(4, &sorted).unwrap();
+    let fast = AdjCsr::<Km>::directed_from_sorted(4, &sorted).unwrap();
+    let fast_fwd = AdjCsr::<Km>::directed_from_sorted_forward_only(4, &sorted).unwrap();
+
+    for csr in [&fast, &fast_fwd] {
+        assert_eq!(csr.count(), expected.count());
+        for i in 0..4 {
+            let u = v(i);
+            let exp_out: Vec<_> = expected
+                .of(u)
+                .map(|e| (e.from, e.to, e.data, e.key))
+                .collect();
+            let got_out: Vec<_> = csr.of(u).map(|e| (e.from, e.to, e.data, e.key)).collect();
+            assert_eq!(got_out, exp_out);
+
+            let exp_in: Vec<_> = expected
+                .parents_of(u)
+                .map(|e| (e.from, e.to, e.data, e.key))
+                .collect();
+            let got_in: Vec<_> = csr
+                .parents_of(u)
+                .map(|e| (e.from, e.to, e.data, e.key))
+                .collect();
+            assert_eq!(got_in, exp_in);
+            assert_eq!(csr.count_incoming(u), expected.count_incoming(u));
+        }
+    }
+
+    let unsorted = [(v(2), v(0), ()), (v(1), v(2), ())];
+    assert_eq!(
+        AdjCsr::<()>::directed_from_sorted(3, &unsorted).unwrap_err(),
+        CsrError::EdgesNotSorted
+    );
+    assert_eq!(
+        AdjCsr::<()>::directed_from_sorted_forward_only(3, &unsorted).unwrap_err(),
+        CsrError::EdgesNotSorted
+    );
+
+    // Builder wrappers work too.
+    let graph = bergraph::GraphBuilder::<&str, Km>::new()
+        .with_vertices(vec!["a", "b", "c", "d"])
+        .build_csr_directed_from_sorted_forward_only::<u32>(&sorted)
+        .unwrap();
+    assert_eq!(graph.edges().count(), 3);
+}

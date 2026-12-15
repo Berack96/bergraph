@@ -50,11 +50,13 @@ impl<I: UnsignedId> VertexId<I> {
     /// # Panics
     ///
     /// Panics if `id + 1` does not fit the id type `I`.
+    #[inline]
     pub fn new(id: usize) -> Self {
         Self(I::to_nz(id))
     }
 
     /// The dense index of this vertex.
+    #[inline]
     pub fn id(&self) -> usize {
         I::from_nz(self.0)
     }
@@ -63,12 +65,14 @@ impl<I: UnsignedId> VertexId<I> {
 // Not derived: `#[derive(PartialOrd, Ord)]` would bound `I`, not the `I::NonZero` field it
 // actually compares, and fail to compile: ordered by the same dense index `id()` returns.
 impl<I: UnsignedId> PartialOrd for VertexId<I> {
+    #[inline]
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
 impl<I: UnsignedId> Ord for VertexId<I> {
+    #[inline]
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.0.cmp(&other.0)
     }

@@ -3,10 +3,11 @@ use bergraph::graph_edges::{AdjList, GraphEdgeStorageDirectedMut, GraphEdgeStora
 use bergraph::graph_view::GraphView;
 use bergraph::graph_visit::{
     AStar, AllSimplePaths, ArticulationPoints, BellmanFord, BetweennessCentrality, Bfs, BfsToAny,
-    BiconnectedComponents, Bipartite, Bridges, ConnectedComponents, CycleDetection, Dfs, Dijkstra,
-    DijkstraReached, Eccentricity, EulerianTrail, Flooded, MaxFlow, MinimumSpanningTree,
-    MultiSourceBfs, MultiSourceDijkstra, PriorityFlood, PriorityFloodBuffers, Reached,
-    SearchBuffers, StronglyConnectedComponents, TopologicalSort, TransitiveClosure, VisitError,
+    BiconnectedComponents, BidirectionalSearchBuffers, Bipartite, Bridges, ConnectedComponents,
+    CycleDetection, Dfs, Dijkstra, DijkstraReached, Eccentricity, EulerianTrail, Flooded, MaxFlow,
+    MinimumSpanningTree, MultiSourceBfs, MultiSourceDijkstra, PriorityFlood, PriorityFloodBuffers,
+    Reached, SearchBuffers, StronglyConnectedComponents, TopologicalSort, TransitiveClosure,
+    VisitError,
 };
 
 #[test]
@@ -1640,4 +1641,167 @@ fn visit_error_propagates_into_a_boxed_error() {
 
     let error = first_reached().unwrap_err();
     assert_eq!(error.to_string(), "vertex not found in the graph view");
+}
+
+#[test]
+fn priority_flood_unordered_matches_ordered_levels_and_reuses_buffers() {
+    let mut graph = GraphBuilder::<f64, ()>::new().build();
+    let heights = [0.0, 2.0, 1.0, 0.5, 3.0, 1.5, 0.2];
+    let vs: Vec<_> = heights.iter().map(|&h| graph.add_vertex(h)).collect();
+    for i in 0..vs.len() - 1 {
+        graph.edges_mut().add_edge(vs[i], vs[i + 1], ());
+    }
+    graph.edges_mut().add_edge(vs[1], vs[4], ());
+    graph.edges_mut().add_edge(vs[2], vs[5], ());
+    let height = |id| *graph.vertex(id).unwrap();
+
+    let ordered = PriorityFlood.visit(&graph, [vs[0], vs[6]], height).unwrap();
+    let unordered = PriorityFlood
+        .visit_unordered(&graph, [vs[0], vs[6]], height)
+        .unwrap();
+
+    let mut ordered_levels: Vec<_> = ordered.iter().map(|(v, f)| (*v, f.level)).collect();
+    let mut unordered_levels: Vec<_> = unordered.iter().map(|(v, f)| (*v, f.level)).collect();
+    ordered_levels.sort_by_key(|(v, _)| v.id());
+    unordered_levels.sort_by_key(|(v, _)| v.id());
+    assert_eq!(unordered_levels, ordered_levels);
+
+    let mut buffers = PriorityFloodBuffers::default();
+    let first = PriorityFlood
+        .visit_unordered_with(&mut buffers, &graph, [vs[0]], height)
+        .unwrap();
+    let second = PriorityFlood
+        .visit_unordered_with(&mut buffers, &graph, [vs[6]], height)
+        .unwrap();
+    assert_eq!(first.len(), vs.len());
+    assert_eq!(second.len(), vs.len());
+}
+
+#[test]
+fn dijkstra_bidirectional_matches_unidirectional_on_directed_and_undirected_csr() {
+    let edges = [
+        (
+            bergraph::VertexId::new(0),
+            bergraph::VertexId::new(1),
+            Km(2.0),
+        ),
+        (
+            bergraph::VertexId::new(0),
+            bergraph::VertexId::new(2),
+            Km(5.0),
+        ),
+        (
+            bergraph::VertexId::new(1),
+            bergraph::VertexId::new(2),
+            Km(1.0),
+        ),
+        (
+            bergraph::VertexId::new(1),
+            bergraph::VertexId::new(3),
+            Km(6.0),
+        ),
+        (
+            bergraph::VertexId::new(2),
+            bergraph::VertexId::new(3),
+            Km(2.0),
+        ),
+        (
+            bergraph::VertexId::new(3),
+            bergraph::VertexId::new(4),
+            Km(1.5),
+        ),
+    ];
+    let (directed, _) = GraphBuilder::<&str, Km>::new()
+        .with_vertices(vec!["a", "b", "c", "d", "e", "isolated"])
+        .build_csr_directed::<u32>(&edges)
+        .unwrap();
+
+    let mut buffers = BidirectionalSearchBuffers::default();
+    let cost = |e: &bergraph::graph_view::EdgeView<'_, Km, u32, bergraph::EdgeId<u32>>| e.data.0;
+
+    for s in 0..6 {
+        for t in 0..6 {
+            let start = bergraph::VertexId::new(s);
+            let target = bergraph::VertexId::new(t);
+            let expected = Dijkstra::new(target).visit(&directed, start, cost).unwrap();
+            let got = Dijkstra::new(target)
+                .visit_bidirectional_with(&mut buffers, &directed, start, cost)
+                .unwrap();
+            match (expected, got) {
+                (None, None) => {}
+                (Some((_, exp_d)), Some((path, got_d))) => {
+                    assert!((exp_d - got_d).abs() < 1e-12);
+                    assert_eq!(*path.first().unwrap(), start);
+                    assert_eq!(*path.last().unwrap(), target);
+                }
+                other => panic!("mismatch for {s} -> {t}: {other:?}"),
+            }
+        }
+    }
+
+    assert_eq!(
+        Dijkstra::new(bergraph::VertexId::new(99)).visit_bidirectional(
+            &directed,
+            bergraph::VertexId::new(0),
+            cost
+        ),
+        Err(VisitError::VertexNotFound)
+    );
+}
+
+#[test]
+fn radix_dijkstra_and_multi_source_radix_match_standard() {
+    let edges = [
+        (
+            bergraph::VertexId::new(0),
+            bergraph::VertexId::new(1),
+            Km(1.25),
+        ),
+        (
+            bergraph::VertexId::new(0),
+            bergraph::VertexId::new(2),
+            Km(4.5),
+        ),
+        (
+            bergraph::VertexId::new(1),
+            bergraph::VertexId::new(2),
+            Km(2.0),
+        ),
+        (
+            bergraph::VertexId::new(2),
+            bergraph::VertexId::new(3),
+            Km(0.0),
+        ),
+        (
+            bergraph::VertexId::new(3),
+            bergraph::VertexId::new(4),
+            Km(3.75),
+        ),
+    ];
+    let (graph, _) = GraphBuilder::<&str, Km>::new()
+        .with_vertices(vec!["a", "b", "c", "d", "e", "f"])
+        .build_csr_undirected::<u32>(&edges)
+        .unwrap();
+    let cost = |e: &bergraph::graph_view::EdgeView<'_, Km, u32, bergraph::EdgeId<u32>>| e.data.0;
+
+    let std_tree = Dijkstra::visit_all(&graph, bergraph::VertexId::new(0), cost).unwrap();
+    let radix_tree = Dijkstra::visit_all_radix(&graph, bergraph::VertexId::new(0), cost).unwrap();
+    for i in 0..6 {
+        let v = bergraph::VertexId::new(i);
+        assert_eq!(radix_tree.distance(v), std_tree.distance(v));
+        assert_eq!(radix_tree.path_to(v), std_tree.path_to(v));
+    }
+
+    let sources = [bergraph::VertexId::new(0), bergraph::VertexId::new(4)];
+    let std_ms = MultiSourceDijkstra::new(5.0)
+        .visit(&graph, sources, cost)
+        .unwrap();
+    let radix_ms = MultiSourceDijkstra::new(5.0)
+        .visit_radix(&graph, sources, cost)
+        .unwrap();
+    let mut std_sorted: Vec<_> = std_ms.iter().map(|(v, r)| (*v, r.distance)).collect();
+    let mut radix_sorted: Vec<_> = radix_ms.iter().map(|(v, r)| (*v, r.distance)).collect();
+    std_sorted.sort_by_key(|(v, _)| v.id());
+    radix_sorted.sort_by_key(|(v, _)| v.id());
+    assert_eq!(radix_sorted, std_sorted);
 }

@@ -42,24 +42,25 @@ impl<I: UnsignedId> AllSimplePaths<I> {
             paths.push(vec![start]);
         }
 
-        let mut on_path: VertexMarks<bool> = VertexMarks::new(false);
+        let mut on_path: VertexMarks<bool> = VertexMarks::with_len(view.id_bound(), false);
         let mut path = vec![start];
         on_path.set(start, true);
 
-        let neighbors: Vec<VertexId<S::Id>> =
+        let mut neighbor_buf: Vec<VertexId<S::Id>> =
             view.edges().children_of(start).map(|e| e.to).collect();
-        let mut stack = vec![(neighbors, 0usize)];
+        let mut stack = vec![(0usize, neighbor_buf.len(), 0usize)];
 
-        while let Some((neighbors, mut index)) = stack.pop() {
-            if index >= neighbors.len() {
+        while let Some((n_start, n_end, mut index)) = stack.pop() {
+            if index >= n_end {
+                neighbor_buf.truncate(n_start);
                 let finished = path.pop().expect("a pushed vertex is always on the path");
                 on_path.set(finished, false);
                 continue;
             }
 
-            let next = neighbors[index];
+            let next = neighbor_buf[index];
             index += 1;
-            stack.push((neighbors, index));
+            stack.push((n_start, n_end, index));
 
             if *on_path.get(next) {
                 continue;
@@ -73,9 +74,10 @@ impl<I: UnsignedId> AllSimplePaths<I> {
 
             path.push(next);
             on_path.set(next, true);
-            let next_neighbors: Vec<VertexId<S::Id>> =
-                view.edges().children_of(next).map(|e| e.to).collect();
-            stack.push((next_neighbors, 0));
+            let next_start = neighbor_buf.len();
+            neighbor_buf.extend(view.edges().children_of(next).map(|e| e.to));
+            let next_end = neighbor_buf.len();
+            stack.push((next_start, next_end, next_start));
         }
 
         Ok(paths)

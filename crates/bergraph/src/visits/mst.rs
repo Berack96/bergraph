@@ -36,8 +36,11 @@ impl MinimumSpanningTree {
             .collect();
         edges.sort_by(|a, b| a.2.total_cmp(&b.2));
 
-        let mut parent: VertexMarks<Option<VertexId<S::Id>>> = VertexMarks::new(None);
-        let mut mst = Vec::new();
+        let bound = view.id_bound();
+        let mut parent: VertexMarks<Option<VertexId<S::Id>>> = VertexMarks::with_len(bound, None);
+        let mut rank: VertexMarks<u8> = VertexMarks::with_len(bound, 0);
+        let max_edges = view.len().saturating_sub(1);
+        let mut mst = Vec::with_capacity(max_edges);
         let mut total = 0.0;
 
         for (from, to, weight) in edges {
@@ -47,9 +50,21 @@ impl MinimumSpanningTree {
             let root_from = find(&mut parent, from);
             let root_to = find(&mut parent, to);
             if root_from != root_to {
-                parent.set(root_from, Some(root_to));
+                let rank_from = *rank.get(root_from);
+                let rank_to = *rank.get(root_to);
+                if rank_from < rank_to {
+                    parent.set(root_from, Some(root_to));
+                } else if rank_from > rank_to {
+                    parent.set(root_to, Some(root_from));
+                } else {
+                    parent.set(root_to, Some(root_from));
+                    rank.set(root_from, rank_from + 1);
+                }
                 mst.push((from, to, weight));
                 total += weight;
+                if mst.len() == max_edges {
+                    break;
+                }
             }
         }
 

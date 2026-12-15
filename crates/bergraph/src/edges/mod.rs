@@ -150,11 +150,13 @@ impl<I: UnsignedId> EdgeId<I> {
     /// # Panics
     ///
     /// Panics if `id + 1` does not fit the id type `I`.
+    #[inline]
     pub fn new(id: usize) -> Self {
         Self(I::to_nz(id))
     }
 
     /// The dense index of this edge.
+    #[inline]
     pub fn id(&self) -> usize {
         I::from_nz(self.0)
     }
@@ -210,6 +212,7 @@ pub struct EdgeView<'a, E, I: UnsignedId, K = ()> {
 }
 impl<'a, E, I: UnsignedId, K> EdgeView<'a, E, I, K> {
     /// View of the edge `from -> to` with its `data` and `key`.
+    #[inline]
     pub fn new(from: VertexId<I>, to: VertexId<I>, data: &'a E, key: K) -> Self {
         Self {
             from,

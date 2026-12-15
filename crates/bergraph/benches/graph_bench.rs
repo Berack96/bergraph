@@ -92,6 +92,51 @@ fn csr_build() -> AdjCsr {
 #[divan::bench(counter = divan::counter::ItemsCount::new(
     VERTICES * EDGES_PER_VERTEX,
 ))]
+fn csr_build_forward_only() -> AdjCsr {
+    let edges: Vec<_> = (0..VERTICES)
+        .flat_map(|from| {
+            (0..EDGES_PER_VERTEX).map(move |offset| {
+                let to = (from + offset + 1) % VERTICES;
+                (VertexId::new(from), VertexId::new(to), ())
+            })
+        })
+        .collect();
+    AdjCsr::directed_forward_only(VERTICES, &edges).unwrap().0
+}
+
+#[divan::bench(counter = divan::counter::ItemsCount::new(
+    VERTICES * EDGES_PER_VERTEX,
+))]
+fn csr_build_sorted() -> AdjCsr {
+    let edges: Vec<_> = (0..VERTICES)
+        .flat_map(|from| {
+            (0..EDGES_PER_VERTEX).map(move |offset| {
+                let to = (from + offset + 1) % VERTICES;
+                (VertexId::new(from), VertexId::new(to), ())
+            })
+        })
+        .collect();
+    AdjCsr::directed_from_sorted(VERTICES, &edges).unwrap()
+}
+
+#[divan::bench(counter = divan::counter::ItemsCount::new(
+    VERTICES * EDGES_PER_VERTEX,
+))]
+fn csr_build_sorted_forward_only() -> AdjCsr {
+    let edges: Vec<_> = (0..VERTICES)
+        .flat_map(|from| {
+            (0..EDGES_PER_VERTEX).map(move |offset| {
+                let to = (from + offset + 1) % VERTICES;
+                (VertexId::new(from), VertexId::new(to), ())
+            })
+        })
+        .collect();
+    AdjCsr::directed_from_sorted_forward_only(VERTICES, &edges).unwrap()
+}
+
+#[divan::bench(counter = divan::counter::ItemsCount::new(
+    VERTICES * EDGES_PER_VERTEX,
+))]
 fn csr_iterate(bencher: divan::Bencher) {
     let storage = build_csr();
     bencher.bench(|| divan::black_box(storage.all().count()));
@@ -149,6 +194,36 @@ fn dijkstra_visit_all(bencher: divan::Bencher) {
 }
 
 #[divan::bench(sample_count = 20)]
+fn dijkstra_visit_all_radix(bencher: divan::Bencher) {
+    let (graph, weights) = build_lattice();
+    bencher.bench(|| {
+        Dijkstra::visit_all_radix(&graph, VertexId::new(0), |e| weights[e.key.id()]).unwrap()
+    });
+}
+
+#[divan::bench(sample_count = 20)]
+fn dijkstra_point_to_point(bencher: divan::Bencher) {
+    let (graph, weights) = build_lattice();
+    let target = VertexId::new((LATTICE_SIDE / 2) * LATTICE_SIDE + LATTICE_SIDE / 2);
+    bencher.bench(|| {
+        Dijkstra::new(target)
+            .visit(&graph, VertexId::new(0), |e| weights[e.key.id()])
+            .unwrap()
+    });
+}
+
+#[divan::bench(sample_count = 20)]
+fn dijkstra_point_to_point_bidirectional(bencher: divan::Bencher) {
+    let (graph, weights) = build_lattice();
+    let target = VertexId::new((LATTICE_SIDE / 2) * LATTICE_SIDE + LATTICE_SIDE / 2);
+    bencher.bench(|| {
+        Dijkstra::new(target)
+            .visit_bidirectional(&graph, VertexId::new(0), |e| weights[e.key.id()])
+            .unwrap()
+    });
+}
+
+#[divan::bench(sample_count = 20)]
 fn multi_source_dijkstra(bencher: divan::Bencher) {
     let (graph, weights) = build_lattice();
     let sources: Vec<_> = (0..64)
@@ -157,6 +232,19 @@ fn multi_source_dijkstra(bencher: divan::Bencher) {
     bencher.bench(|| {
         MultiSourceDijkstra::new(f64::INFINITY)
             .visit(&graph, sources.iter().copied(), |e| weights[e.key.id()])
+            .unwrap()
+    });
+}
+
+#[divan::bench(sample_count = 20)]
+fn multi_source_dijkstra_radix(bencher: divan::Bencher) {
+    let (graph, weights) = build_lattice();
+    let sources: Vec<_> = (0..64)
+        .map(|k| VertexId::new(k * 4099 % (LATTICE_SIDE * LATTICE_SIDE)))
+        .collect();
+    bencher.bench(|| {
+        MultiSourceDijkstra::new(f64::INFINITY)
+            .visit_radix(&graph, sources.iter().copied(), |e| weights[e.key.id()])
             .unwrap()
     });
 }
@@ -172,6 +260,21 @@ fn priority_flood(bencher: divan::Bencher) {
     bencher.bench(|| {
         PriorityFlood
             .visit(&graph, seeds.iter().copied(), |v| height[v.id()])
+            .unwrap()
+    });
+}
+
+#[divan::bench(sample_count = 20)]
+fn priority_flood_unordered(bencher: divan::Bencher) {
+    let (graph, _) = build_lattice();
+    let height: Vec<f64> = (0..LATTICE_SIDE * LATTICE_SIDE).map(noise).collect();
+    let seeds: Vec<_> = (0..height.len())
+        .filter(|&k| height[k] < 0.01)
+        .map(VertexId::new)
+        .collect();
+    bencher.bench(|| {
+        PriorityFlood
+            .visit_unordered(&graph, seeds.iter().copied(), |v| height[v.id()])
             .unwrap()
     });
 }

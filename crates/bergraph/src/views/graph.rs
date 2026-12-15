@@ -59,7 +59,7 @@ where
     }
 
     fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.ids().next().is_none()
     }
 
     fn edges(&self) -> &EdgeFilteredView<'a, V, S, FV, FE> {

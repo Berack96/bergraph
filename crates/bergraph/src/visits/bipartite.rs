@@ -27,7 +27,8 @@ impl Bipartite {
         &self,
         view: &G,
     ) -> Option<Bipartition<S::Id>> {
-        let mut colors: VertexMarks<Option<Color>> = VertexMarks::new(None);
+        let mut colors: VertexMarks<Option<Color>> = VertexMarks::with_len(view.id_bound(), None);
+        let mut queue = VecDeque::new();
 
         for start in view.ids() {
             if colors.get(start).is_some() {
@@ -35,7 +36,7 @@ impl Bipartite {
             }
 
             colors.set(start, Some(Color::A));
-            let mut queue = VecDeque::from([start]);
+            queue.push_back(start);
 
             while let Some(current) = queue.pop_front() {
                 let current_color: Color = colors
