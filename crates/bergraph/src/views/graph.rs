@@ -51,7 +51,7 @@ where
     fn vertex(&self, id: VertexId<S::Id>) -> Option<&V> {
         self.graph
             .vertex(id)
-            .filter(|_| self.edges.vertex_in_view(id))
+            .filter(|v| self.edges.accepts_vertex(id, v))
     }
 
     fn len(&self) -> usize {
@@ -67,9 +67,14 @@ where
     }
 
     fn ids(&self) -> impl Iterator<Item = VertexId<S::Id>> {
-        (0..self.graph.vertices.len())
-            .map(VertexId::new)
-            .filter(move |&id| self.vertex(id).is_some())
+        self.graph
+            .vertices
+            .iter()
+            .enumerate()
+            .filter_map(move |(idx, v)| {
+                let id = VertexId::new(idx);
+                self.edges.accepts_vertex(id, v).then_some(id)
+            })
     }
 
     fn id_bound(&self) -> usize {
