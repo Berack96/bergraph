@@ -4,7 +4,7 @@ use crate::{
     edges::{EdgeView, GraphEdgeStorage},
     graph::GraphView,
     vertices::{UnsignedId, VertexId},
-    visits::{RadixHeap, SearchBuffers, VisitError, VisitResult},
+    visits::{RadixSearchBuffers, SearchBuffers, VisitError, VisitResult},
 };
 
 /// Total edge weight from, and identity of, the source that reaches a vertex at the lowest cost.
@@ -200,7 +200,7 @@ impl MultiSourceDijkstra {
         self.run_each::<_, _, _, true>(buffers, view, sources, cost, on_reach)
     }
 
-    /// Multi-source Dijkstra using a monotone 65-bucket radix heap instead of a 4-ary comparison
+    /// Multi-source Dijkstra using a monotone 64-bucket radix heap instead of a 4-ary comparison
     /// heap.
     ///
     /// Opt-in optimization for large graphs with non-negative `f64` edge weights where
@@ -216,60 +216,125 @@ impl MultiSourceDijkstra {
         sources: impl IntoIterator<Item = VertexId<S::Id>>,
         cost: impl Fn(&EdgeView<'_, S::Edge, S::Id, S::EdgeKey>) -> f64,
     ) -> VisitResult<DijkstraReaching<S::Id>> {
-        let bound = view.id_bound();
-        let mut distance = vec![f64::INFINITY; bound];
-        let mut source_of: Vec<Option<VertexId<S::Id>>> = vec![None; bound];
-        let mut heap = RadixHeap::new();
+        let mut order = Vec::new();
+        self.run_radix_each::<_, _, _, false>(
+            &mut RadixSearchBuffers::default(),
+            view,
+            sources,
+            cost,
+            |v, reached| order.push((v, reached)),
+        )?;
+        Ok(order)
+    }
+
+    /// Same as [`visit_radix`](Self::visit_radix), reusing `buffers` across calls.
+    ///
+    /// # Errors
+    ///
+    /// [`VisitError::VertexNotFound`] if a source is not in `view`.
+    pub fn visit_radix_with<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
+        &self,
+        buffers: &mut RadixSearchBuffers<S::Id>,
+        view: &G,
+        sources: impl IntoIterator<Item = VertexId<S::Id>>,
+        cost: impl Fn(&EdgeView<'_, S::Edge, S::Id, S::EdgeKey>) -> f64,
+    ) -> VisitResult<DijkstraReaching<S::Id>> {
+        let mut order = Vec::new();
+        self.run_radix_each::<_, _, _, true>(buffers, view, sources, cost, |v, reached| {
+            order.push((v, reached));
+        })?;
+        Ok(order)
+    }
+
+    /// Streams each finalized vertex of [`visit_radix`](Self::visit_radix) into `on_reach`,
+    /// avoiding the intermediate [`DijkstraReaching`] allocation.
+    ///
+    /// # Errors
+    ///
+    /// [`VisitError::VertexNotFound`] if a source is not in `view`.
+    pub fn visit_radix_each<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
+        &self,
+        view: &G,
+        sources: impl IntoIterator<Item = VertexId<S::Id>>,
+        cost: impl Fn(&EdgeView<'_, S::Edge, S::Id, S::EdgeKey>) -> f64,
+        on_reach: impl FnMut(VertexId<S::Id>, DijkstraReached<S::Id>),
+    ) -> VisitResult<()> {
+        self.run_radix_each::<_, _, _, false>(
+            &mut RadixSearchBuffers::default(),
+            view,
+            sources,
+            cost,
+            on_reach,
+        )
+    }
+
+    /// Same as [`visit_radix_each`](Self::visit_radix_each), reusing `buffers` across calls.
+    ///
+    /// # Errors
+    ///
+    /// [`VisitError::VertexNotFound`] if a source is not in `view`.
+    pub fn visit_radix_each_with<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
+        &self,
+        buffers: &mut RadixSearchBuffers<S::Id>,
+        view: &G,
+        sources: impl IntoIterator<Item = VertexId<S::Id>>,
+        cost: impl Fn(&EdgeView<'_, S::Edge, S::Id, S::EdgeKey>) -> f64,
+        on_reach: impl FnMut(VertexId<S::Id>, DijkstraReached<S::Id>),
+    ) -> VisitResult<()> {
+        self.run_radix_each::<_, _, _, true>(buffers, view, sources, cost, on_reach)
+    }
+
+    fn run_radix_each<
+        V: 'static,
+        S: GraphEdgeStorage,
+        G: GraphView<V, S>,
+        const TRACK_REACHED: bool,
+    >(
+        &self,
+        buffers: &mut RadixSearchBuffers<S::Id>,
+        view: &G,
+        sources: impl IntoIterator<Item = VertexId<S::Id>>,
+        cost: impl Fn(&EdgeView<'_, S::Edge, S::Id, S::EdgeKey>) -> f64,
+        mut on_reach: impl FnMut(VertexId<S::Id>, DijkstraReached<S::Id>),
+    ) -> VisitResult<()> {
+        buffers.prepare(view.id_bound());
 
         for source in sources {
             if view.vertex(source).is_none() {
                 return Err(VisitError::VertexNotFound);
             }
-            let idx = source.id();
-            if idx >= distance.len() {
-                distance.resize(idx + 1, f64::INFINITY);
-                source_of.resize(idx + 1, None);
-            }
-            if !distance[idx].is_finite() {
-                distance[idx] = 0.0;
-                source_of[idx] = Some(source);
-                heap.push(0.0, source);
+            if !buffers.distance_of(source).is_finite() {
+                buffers.reach::<TRACK_REACHED>(source, 0.0, Some(source));
             }
         }
 
-        let mut order = Vec::new();
-        while let Some((dist, vertex)) = heap.pop() {
-            if dist > distance[vertex.id()] {
+        while let Some((dist, vertex)) = buffers.heap.pop() {
+            if dist > buffers.distance_of(vertex) {
                 continue;
             }
-            let source = source_of[vertex.id()].expect("reached vertices always have a source");
-            order.push((
+            let source = buffers
+                .previous_of(vertex)
+                .expect("reached vertices always have a source");
+            on_reach(
                 vertex,
                 DijkstraReached {
                     distance: dist,
                     source,
                 },
-            ));
+            );
 
             for edge in view.edges().of(vertex) {
                 let next_distance = dist + cost(&edge);
                 if next_distance > self.max_distance {
                     continue;
                 }
-                let to = edge.to.id();
-                if to >= distance.len() {
-                    distance.resize(to + 1, f64::INFINITY);
-                    source_of.resize(to + 1, None);
-                }
-                if next_distance < distance[to] {
-                    distance[to] = next_distance;
-                    source_of[to] = Some(source);
-                    heap.push(next_distance, edge.to);
+                if next_distance < buffers.distance_of(edge.to) {
+                    buffers.reach::<TRACK_REACHED>(edge.to, next_distance, Some(source));
                 }
             }
         }
 
-        Ok(order)
+        Ok(())
     }
 
     fn run_each<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>, const TRACK_REACHED: bool>(
