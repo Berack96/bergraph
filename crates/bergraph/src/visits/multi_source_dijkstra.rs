@@ -4,7 +4,7 @@ use crate::{
     edges::{EdgeView, GraphEdgeStorage},
     graph::GraphView,
     vertices::{UnsignedId, VertexId},
-    visits::{MinEntry, RadixHeap, SearchBuffers, VisitError, VisitResult},
+    visits::{RadixHeap, SearchBuffers, VisitError, VisitResult},
 };
 
 /// Total edge weight from, and identity of, the source that reaches a vertex at the lowest cost.
@@ -290,11 +290,9 @@ impl MultiSourceDijkstra {
             }
         }
 
-        while let Some(MinEntry {
-            priority: distance,
-            vertex,
-        }) = buffers.heap.pop()
-        {
+        while let Some(entry) = buffers.heap.pop() {
+            let distance = entry.priority();
+            let vertex = entry.vertex;
             if distance > buffers.distance_of(vertex) {
                 continue; // stale entry, superseded by a shorter path found since
             }

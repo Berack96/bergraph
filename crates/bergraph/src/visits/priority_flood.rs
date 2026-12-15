@@ -1,12 +1,12 @@
 //! Priority-Flood visit, available for any graph, directed or undirected.
 
-use std::{cmp::Ordering, collections::VecDeque};
+use std::collections::VecDeque;
 
 use crate::{
     edges::GraphEdgeStorage,
     graph::GraphView,
     vertices::{UnsignedId, VertexId},
-    visits::{MinEntry, MinHeap4, VisitError, VisitResult},
+    visits::{MinEntry, MinHeap4, VisitError, VisitResult, encode_total_order},
 };
 
 /// Level a vertex is flooded at, and the vertex it was flooded from (`None` on a seed).
@@ -300,10 +300,7 @@ impl PriorityFlood {
             }
             let level = priority(seed);
             buffers.mark::<TRACK_REACHED>(seed, None);
-            buffers.heap.push(MinEntry {
-                priority: level,
-                vertex: seed,
-            });
+            buffers.heap.push(MinEntry::new(level, seed));
         }
 
         let mut drained_level = f64::NEG_INFINITY;
@@ -311,13 +308,10 @@ impl PriorityFlood {
         loop {
             let (level, vertex) = if let Some(v) = buffers.drained_fifo.pop_front() {
                 (drained_level, v)
-            } else if let Some(MinEntry {
-                priority: level,
-                vertex,
-            }) = buffers.heap.pop()
-            {
+            } else if let Some(entry) = buffers.heap.pop() {
+                let level = entry.priority();
                 drained_level = level;
-                (level, vertex)
+                (level, entry.vertex)
             } else {
                 break;
             };
@@ -334,10 +328,7 @@ impl PriorityFlood {
                 if p <= level {
                     buffers.drained_fifo.push_back(edge.to);
                 } else {
-                    buffers.heap.push(MinEntry {
-                        priority: p,
-                        vertex: edge.to,
-                    });
+                    buffers.heap.push(MinEntry::new(p, edge.to));
                 }
             }
         }
@@ -372,33 +363,28 @@ impl PriorityFlood {
                 }
                 edges[idx] = None;
             }
-            buffers.heap.push(MinEntry {
-                priority: level,
-                vertex: seed,
-            });
+            buffers.heap.push(MinEntry::new(level, seed));
         }
 
         // Vertices flooded at the level being drained wait in a compact `VertexId` heap of their
         // own: every entry in `drained` has bit-identical `drained_level`, so comparing against
         // `heap.peek()` gives the exact same order as one heap with shorter, smaller sifts.
         let mut drained_level = f64::NEG_INFINITY;
+        let mut drained_key = encode_total_order(drained_level);
         loop {
             let (level, vertex) = match (buffers.heap.peek(), buffers.drained.peek()) {
                 (Some(raised), Some(&lower))
-                    if raised
-                        .priority
-                        .total_cmp(&drained_level)
-                        .then_with(|| raised.vertex.cmp(&lower))
-                        == Ordering::Less =>
+                    if (raised.key, raised.vertex) < (drained_key, lower) =>
                 {
                     let entry = buffers.heap.pop().expect("peeked Some");
-                    (entry.priority, entry.vertex)
+                    (entry.priority(), entry.vertex)
                 }
                 (_, Some(_)) => (drained_level, buffers.drained.pop().expect("peeked Some")),
                 (Some(_), None) => {
                     let entry = buffers.heap.pop().expect("peeked Some");
-                    drained_level = entry.priority;
-                    (entry.priority, entry.vertex)
+                    drained_level = entry.priority();
+                    drained_key = entry.key;
+                    (drained_level, entry.vertex)
                 }
                 (None, None) => break,
             };
@@ -423,10 +409,7 @@ impl PriorityFlood {
                 if next_level.to_bits() == level.to_bits() {
                     buffers.drained.push(edge.to);
                 } else {
-                    buffers.heap.push(MinEntry {
-                        priority: next_level,
-                        vertex: edge.to,
-                    });
+                    buffers.heap.push(MinEntry::new(next_level, edge.to));
                 }
             }
         }

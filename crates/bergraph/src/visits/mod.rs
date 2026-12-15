@@ -212,21 +212,45 @@ impl<T: Ord + Copy> MinHeap4<T> {
     }
 }
 
+/// Bijective, order-preserving encoding of `f64` matching [`f64::total_cmp`].
+#[inline(always)]
+pub(crate) fn encode_total_order(v: f64) -> i64 {
+    let bits = v.to_bits() as i64;
+    bits ^ (((bits >> 63) as u64) >> 1) as i64
+}
+
+/// Inverse of [`encode_total_order`].
+#[inline(always)]
+pub(crate) fn decode_total_order(key: i64) -> f64 {
+    let bits = key ^ (((key >> 63) as u64) >> 1) as i64;
+    f64::from_bits(bits as u64)
+}
+
 /// Min-heap entry of the priority searches: smallest `priority` first (by `total_cmp`), ties
 /// broken by the lower vertex id, so the pop order never depends on the heap's internals.
-#[derive(Debug, Clone, Copy)]
+/// The priority is pre-encoded via [`encode_total_order`] on push so heap comparisons are plain
+/// integer comparisons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MinEntry<I: UnsignedId> {
-    pub(crate) priority: f64,
+    pub(crate) key: i64,
     pub(crate) vertex: VertexId<I>,
 }
 
-impl<I: UnsignedId> PartialEq for MinEntry<I> {
+impl<I: UnsignedId> MinEntry<I> {
     #[inline(always)]
-    fn eq(&self, other: &Self) -> bool {
-        self.priority.to_bits() == other.priority.to_bits() && self.vertex == other.vertex
+    pub(crate) fn new(priority: f64, vertex: VertexId<I>) -> Self {
+        Self {
+            key: encode_total_order(priority),
+            vertex,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn priority(self) -> f64 {
+        decode_total_order(self.key)
     }
 }
-impl<I: UnsignedId> Eq for MinEntry<I> {}
+
 impl<I: UnsignedId> PartialOrd for MinEntry<I> {
     #[inline(always)]
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
@@ -235,18 +259,14 @@ impl<I: UnsignedId> PartialOrd for MinEntry<I> {
 
     #[inline(always)]
     fn lt(&self, other: &Self) -> bool {
-        match self.priority.total_cmp(&other.priority) {
-            Ordering::Less => true,
-            Ordering::Greater => false,
-            Ordering::Equal => self.vertex < other.vertex,
-        }
+        (self.key, self.vertex) < (other.key, other.vertex)
     }
 }
 impl<I: UnsignedId> Ord for MinEntry<I> {
     #[inline(always)]
     fn cmp(&self, other: &Self) -> Ordering {
-        self.priority
-            .total_cmp(&other.priority)
+        self.key
+            .cmp(&other.key)
             .then_with(|| self.vertex.cmp(&other.vertex))
     }
 }
@@ -334,7 +354,7 @@ impl<I: UnsignedId> SearchBuffers<I> {
         }
         self.distance[idx] = distance;
         self.previous[idx] = previous;
-        self.heap.push(MinEntry { priority, vertex });
+        self.heap.push(MinEntry::new(priority, vertex));
     }
 }
 
