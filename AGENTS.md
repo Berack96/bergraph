@@ -55,9 +55,7 @@ don't restate their content here, just recognize when to invoke them:
   PR for this work, and either the user asked for work with commits or explicitly requests
   one now → run the `pr-create` skill. It owns branch naming, the draft PR, one-commit-per-feature,
   the independent pre-ready review, and taking the PR out of draft, start to finish.
-- **About to declare a code-change task done** → run the `code-minimal` skill on the diff
+- **About to declare a code-change task done** → run the `code-check` skill on the diff
   first.
-- **Making a commit** (only when explicitly asked, or as part of the `pr-create` skill) → use the
-  `git-commit` skill to write the message.
 - **Writing or updating documentation** → run the `docs-update` skill first to route it to the
   right file.
