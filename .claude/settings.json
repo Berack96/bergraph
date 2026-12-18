@@ -16,5 +16,13 @@
 				"repo": "JuliusBrussee/caveman"
 			}
 		}
+	},
+	"permissions": {
+		"deny": [
+			"Read(**/.env)",
+			"Read(**/.env.local)",
+			"Read(**/*.pem)",
+			"Read(**/*.key)"
+		]
 	}
 }

@@ -1,4 +1,4 @@
-# CLAUDE.md
+# AGENTS.md
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -53,11 +53,9 @@ don't restate their content here, just recognize when to invoke them:
 
 - **Asked to change something**: if you're not already on a dedicated branch with an open
   PR for this work, and either the user asked for work with commits or explicitly requests
-  one now → run the `pr` skill. It owns branch naming, the draft PR, one-commit-per-feature,
+  one now → run the `pr-create` skill. It owns branch naming, the draft PR, one-commit-per-feature,
   the independent pre-ready review, and taking the PR out of draft, start to finish.
-- **About to declare a code-change task done** → run the `minimal-code` skill on the diff
+- **About to declare a code-change task done** → run the `code-check` skill on the diff
   first.
-- **Making a commit** (only when explicitly asked, or as part of the `pr` skill) → use the
-  `commit` skill to write the message.
-- **Writing or updating documentation** → run the `docs` skill first to route it to the
+- **Writing or updating documentation** → run the `docs-update` skill first to route it to the
   right file.
