@@ -4,8 +4,8 @@
 use bergraph_derive::serde_feature;
 
 use crate::{
-    edges::{EdgeView, GraphEdgeStorage, GraphEdgeStorageMut},
-    vertices::VertexId,
+    edges::{AdjCsr, CsrError, EdgeView, GraphEdgeStorage, GraphEdgeStorageMut, MaybeSerde},
+    vertices::{UnsignedId, VertexId},
     views::GraphFilteredView,
 };
 
@@ -101,6 +101,59 @@ impl<V, S: GraphEdgeStorage> Graph<V, S> {
     }
 }
 
+#[allow(private_bounds)]
+impl<I, EI> Graph<(), AdjCsr<(), I, EI>>
+where
+    I: UnsignedId + MaybeSerde,
+    EI: UnsignedId + MaybeSerde,
+{
+    /// Materializes the vertices and undirected edges exposed by `view` into a compact
+    /// [`AdjCsr`]-backed graph with dense vertex ids `0..k`, returning the graph and the
+    /// mapping from compact vertex id back to the original [`VertexId`] in `view`.
+    ///
+    /// Useful before running whole-graph visits (such as `Bridges` or `ConnectedComponents`) on
+    /// a sparse [`GraphFilteredView`], so those visits allocate and scan `O(k)` instead of
+    /// `O(view.id_bound())`. Each undirected pair `(u, v)` with `u != v` is emitted once
+    /// (keeping `v > u`).
+    ///
+    /// # Errors
+    ///
+    /// The [`CsrError`] of [`AdjCsr::undirected`] if the vertex or edge count does not fit `I`
+    /// or `EI`.
+    #[allow(clippy::type_complexity)]
+    pub fn compact_csr_undirected<V, S, G>(view: &G) -> Result<(Self, Vec<VertexId<I>>), CsrError>
+    where
+        V: 'static,
+        S: GraphEdgeStorage<Id = I>,
+        G: GraphView<V, S>,
+    {
+        let mut original = Vec::new();
+        let mut local: Vec<Option<VertexId<I>>> = vec![None; view.id_bound()];
+        for v in view.ids() {
+            let idx = v.id();
+            if idx >= local.len() {
+                local.resize(idx + 1, None);
+            }
+            let compact = VertexId::new(original.len());
+            local[idx] = Some(compact);
+            original.push(v);
+        }
+        let mut edges = Vec::new();
+        for (u, &orig_u) in original.iter().enumerate() {
+            let compact_u = VertexId::new(u);
+            for edge in view.edges().of(orig_u) {
+                if edge.to > orig_u
+                    && let Some(compact_v) = local[edge.to.id()]
+                {
+                    edges.push((compact_u, compact_v, ()));
+                }
+            }
+        }
+        let (csr, _) = AdjCsr::undirected(original.len(), &edges)?;
+        Ok((Self::new(vec![(); original.len()], csr), original))
+    }
+}
+
 impl<V, S: Default> Default for Graph<V, S> {
     fn default() -> Self {
         Self {
@@ -127,26 +180,32 @@ impl<V, S> Extend<V> for Graph<V, S> {
 }
 
 impl<V: 'static, S: GraphEdgeStorage> GraphView<V, S> for Graph<V, S> {
+    #[inline]
     fn len(&self) -> usize {
         self.vertices.len()
     }
 
+    #[inline]
     fn is_empty(&self) -> bool {
         self.vertices.is_empty()
     }
 
+    #[inline]
     fn vertex(&self, id: VertexId<S::Id>) -> Option<&V> {
         self.vertices.get(id.id())
     }
 
+    #[inline]
     fn edges(&self) -> &S {
         &self.edge_storage
     }
 
+    #[inline]
     fn ids(&self) -> impl Iterator<Item = VertexId<S::Id>> {
         (0..self.vertices.len()).map(VertexId::new)
     }
 
+    #[inline]
     fn id_bound(&self) -> usize {
         self.vertices.len()
     }

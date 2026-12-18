@@ -1,12 +1,15 @@
 use bergraph::GraphBuilder;
-use bergraph::graph_edges::{AdjList, GraphEdgeStorageDirectedMut, GraphEdgeStorageMut, Weighted};
+use bergraph::graph_edges::{
+    AdjList, GraphEdgeStorage, GraphEdgeStorageDirectedMut, GraphEdgeStorageMut, Weighted,
+};
 use bergraph::graph_view::GraphView;
 use bergraph::graph_visit::{
     AStar, AllSimplePaths, ArticulationPoints, BellmanFord, BetweennessCentrality, Bfs, BfsToAny,
-    BiconnectedComponents, Bipartite, Bridges, ConnectedComponents, CycleDetection, Dfs, Dijkstra,
-    DijkstraReached, Eccentricity, EulerianTrail, Flooded, MaxFlow, MinimumSpanningTree,
-    MultiSourceBfs, MultiSourceDijkstra, PriorityFlood, Reached, SearchBuffers,
-    StronglyConnectedComponents, TopologicalSort, TransitiveClosure, VisitError,
+    BiconnectedComponents, BidirectionalSearchBuffers, Bipartite, Bridges, ConnectedComponents,
+    CycleDetection, Dfs, Dijkstra, DijkstraReached, Eccentricity, EulerianTrail, Flooded, MaxFlow,
+    MinimumSpanningTree, MultiSourceBfs, MultiSourceDijkstra, PriorityFlood, PriorityFloodBuffers,
+    Reached, SearchBuffers, StronglyConnectedComponents, TopologicalSort, TransitiveClosure,
+    VisitError,
 };
 
 #[test]
@@ -1559,6 +1562,25 @@ fn priority_flood_interleaves_raised_and_drained_vertices_by_id_on_one_level() {
 }
 
 #[test]
+fn priority_flood_buffers_reused_across_floods_give_the_same_results() {
+    let mut graph = GraphBuilder::<f64, ()>::new().build();
+    let a = graph.add_vertex(0.0);
+    let b = graph.add_vertex(2.0);
+    let c = graph.add_vertex(1.0);
+    let d = graph.add_vertex(3.0);
+    graph.edges_mut().add_edge(a, b, ());
+    graph.edges_mut().add_edge(b, c, ());
+    graph.edges_mut().add_edge(c, d, ());
+    let height = |id| *graph.vertex(id).unwrap();
+    let mut buffers = PriorityFloodBuffers::default();
+
+    let first = PriorityFlood.visit_with(&mut buffers, &graph, [a], height);
+    assert_eq!(first, PriorityFlood.visit(&graph, [a], height));
+    let second = PriorityFlood.visit_with(&mut buffers, &graph, [d], height);
+    assert_eq!(second, PriorityFlood.visit(&graph, [d], height));
+}
+
+#[test]
 fn search_buffers_reused_across_searches_give_the_same_results() {
     let mut graph = GraphBuilder::<&str, Km>::new().build();
     let a = graph.add_vertex("a");
@@ -1621,4 +1643,313 @@ fn visit_error_propagates_into_a_boxed_error() {
 
     let error = first_reached().unwrap_err();
     assert_eq!(error.to_string(), "vertex not found in the graph view");
+}
+
+#[test]
+fn priority_flood_unordered_matches_ordered_levels_and_reuses_buffers() {
+    let mut graph = GraphBuilder::<f64, ()>::new().build();
+    let heights = [0.0, 2.0, 1.0, 0.5, 3.0, 1.5, 0.2];
+    let vs: Vec<_> = heights.iter().map(|&h| graph.add_vertex(h)).collect();
+    for i in 0..vs.len() - 1 {
+        graph.edges_mut().add_edge(vs[i], vs[i + 1], ());
+    }
+    graph.edges_mut().add_edge(vs[1], vs[4], ());
+    graph.edges_mut().add_edge(vs[2], vs[5], ());
+    let height = |id| *graph.vertex(id).unwrap();
+
+    let ordered = PriorityFlood.visit(&graph, [vs[0], vs[6]], height).unwrap();
+    let unordered = PriorityFlood
+        .visit_unordered(&graph, [vs[0], vs[6]], height)
+        .unwrap();
+
+    let mut ordered_levels: Vec<_> = ordered.iter().map(|(v, f)| (*v, f.level)).collect();
+    let mut unordered_levels: Vec<_> = unordered.iter().map(|(v, f)| (*v, f.level)).collect();
+    ordered_levels.sort_by_key(|(v, _)| v.id());
+    unordered_levels.sort_by_key(|(v, _)| v.id());
+    assert_eq!(unordered_levels, ordered_levels);
+
+    let mut buffers = PriorityFloodBuffers::default();
+    let first = PriorityFlood
+        .visit_unordered_with(&mut buffers, &graph, [vs[0]], height)
+        .unwrap();
+    let second = PriorityFlood
+        .visit_unordered_with(&mut buffers, &graph, [vs[6]], height)
+        .unwrap();
+    assert_eq!(first.len(), vs.len());
+    assert_eq!(second.len(), vs.len());
+}
+
+#[test]
+fn dijkstra_bidirectional_matches_unidirectional_on_directed_and_undirected_csr() {
+    let edges = [
+        (
+            bergraph::VertexId::new(0),
+            bergraph::VertexId::new(1),
+            Km(2.0),
+        ),
+        (
+            bergraph::VertexId::new(0),
+            bergraph::VertexId::new(2),
+            Km(5.0),
+        ),
+        (
+            bergraph::VertexId::new(1),
+            bergraph::VertexId::new(2),
+            Km(1.0),
+        ),
+        (
+            bergraph::VertexId::new(1),
+            bergraph::VertexId::new(3),
+            Km(6.0),
+        ),
+        (
+            bergraph::VertexId::new(2),
+            bergraph::VertexId::new(3),
+            Km(2.0),
+        ),
+        (
+            bergraph::VertexId::new(3),
+            bergraph::VertexId::new(4),
+            Km(1.5),
+        ),
+    ];
+    let (directed, _) = GraphBuilder::<&str, Km>::new()
+        .with_vertices(vec!["a", "b", "c", "d", "e", "isolated"])
+        .build_csr_directed::<u32>(&edges)
+        .unwrap();
+
+    let mut buffers = BidirectionalSearchBuffers::default();
+    let cost = |e: &bergraph::graph_view::EdgeView<'_, Km, u32, bergraph::EdgeId<u32>>| e.data.0;
+
+    for s in 0..6 {
+        for t in 0..6 {
+            let start = bergraph::VertexId::new(s);
+            let target = bergraph::VertexId::new(t);
+            let expected = Dijkstra::new(target).visit(&directed, start, cost).unwrap();
+            let got = Dijkstra::new(target)
+                .visit_bidirectional_with(&mut buffers, &directed, start, cost)
+                .unwrap();
+            match (expected, got) {
+                (None, None) => {}
+                (Some((_, exp_d)), Some((path, got_d))) => {
+                    assert!((exp_d - got_d).abs() < 1e-12);
+                    assert_eq!(*path.first().unwrap(), start);
+                    assert_eq!(*path.last().unwrap(), target);
+                }
+                other => panic!("mismatch for {s} -> {t}: {other:?}"),
+            }
+        }
+    }
+
+    assert_eq!(
+        Dijkstra::new(bergraph::VertexId::new(99)).visit_bidirectional(
+            &directed,
+            bergraph::VertexId::new(0),
+            cost
+        ),
+        Err(VisitError::VertexNotFound)
+    );
+}
+
+#[test]
+fn radix_dijkstra_and_multi_source_radix_match_standard() {
+    let edges = [
+        (
+            bergraph::VertexId::new(0),
+            bergraph::VertexId::new(1),
+            Km(1.25),
+        ),
+        (
+            bergraph::VertexId::new(0),
+            bergraph::VertexId::new(2),
+            Km(4.5),
+        ),
+        (
+            bergraph::VertexId::new(1),
+            bergraph::VertexId::new(2),
+            Km(2.0),
+        ),
+        (
+            bergraph::VertexId::new(2),
+            bergraph::VertexId::new(3),
+            Km(0.0),
+        ),
+        (
+            bergraph::VertexId::new(3),
+            bergraph::VertexId::new(4),
+            Km(3.75),
+        ),
+    ];
+    let (graph, _) = GraphBuilder::<&str, Km>::new()
+        .with_vertices(vec!["a", "b", "c", "d", "e", "f"])
+        .build_csr_undirected::<u32>(&edges)
+        .unwrap();
+    let cost = |e: &bergraph::graph_view::EdgeView<'_, Km, u32, bergraph::EdgeId<u32>>| e.data.0;
+
+    let std_tree = Dijkstra::visit_all(&graph, bergraph::VertexId::new(0), cost).unwrap();
+    let radix_tree = Dijkstra::visit_all_radix(&graph, bergraph::VertexId::new(0), cost).unwrap();
+    for i in 0..6 {
+        let v = bergraph::VertexId::new(i);
+        assert_eq!(radix_tree.distance(v), std_tree.distance(v));
+        assert_eq!(radix_tree.path_to(v), std_tree.path_to(v));
+    }
+
+    let sources = [bergraph::VertexId::new(0), bergraph::VertexId::new(4)];
+    let std_ms = MultiSourceDijkstra::new(5.0)
+        .visit(&graph, sources, cost)
+        .unwrap();
+    let radix_ms = MultiSourceDijkstra::new(5.0)
+        .visit_radix(&graph, sources, cost)
+        .unwrap();
+    let mut std_sorted: Vec<_> = std_ms.iter().map(|(v, r)| (*v, r.distance)).collect();
+    let mut radix_sorted: Vec<_> = radix_ms.iter().map(|(v, r)| (*v, r.distance)).collect();
+    std_sorted.sort_by_key(|(v, _)| v.id());
+    radix_sorted.sort_by_key(|(v, _)| v.id());
+    assert_eq!(radix_sorted, std_sorted);
+}
+
+#[test]
+fn priority_flood_streaming_and_edge_keys_match_visit() {
+    let edges = [
+        (bergraph::VertexId::new(0), bergraph::VertexId::new(1), ()),
+        (bergraph::VertexId::new(1), bergraph::VertexId::new(2), ()),
+        (bergraph::VertexId::new(2), bergraph::VertexId::new(3), ()),
+        (bergraph::VertexId::new(1), bergraph::VertexId::new(4), ()),
+        (bergraph::VertexId::new(4), bergraph::VertexId::new(3), ()),
+    ];
+    let (graph, _) = GraphBuilder::<f64, ()>::new()
+        .with_vertices(vec![0.0, 5.0, 1.0, 4.0, 2.0])
+        .build_csr_undirected::<u32>(&edges)
+        .unwrap();
+    let priority = |v: bergraph::VertexId<u32>| *graph.vertex(v).unwrap();
+    let seeds = [bergraph::VertexId::new(0)];
+
+    let expected = PriorityFlood.visit(&graph, seeds, priority).unwrap();
+
+    let mut streamed = Vec::new();
+    PriorityFlood
+        .visit_each(&graph, seeds, priority, |v, f| streamed.push((v, f)))
+        .unwrap();
+    assert_eq!(streamed, expected);
+
+    let mut buffers = PriorityFloodBuffers::default();
+    let mut with_edges = Vec::new();
+    PriorityFlood
+        .visit_edges_each_with(&mut buffers, &graph, seeds, priority, |v, f, key| {
+            if let Some(from) = f.from {
+                let k = key.expect("non-seed must have flooding edge key");
+                let edge = graph
+                    .edges()
+                    .of(from)
+                    .find(|e| e.key == k)
+                    .expect("edge key belongs to flooder");
+                assert_eq!(edge.to, v);
+            } else {
+                assert!(key.is_none());
+            }
+            with_edges.push((v, f));
+        })
+        .unwrap();
+    assert_eq!(with_edges, expected);
+}
+
+#[test]
+fn bridges_visit_edges_and_compact_csr_undirected_match_filtered_view() {
+    // Vertices 1..=6 form two triangles joined by bridge (3, 4); 0 and 7 are noise outside view.
+    let edges = [
+        (bergraph::VertexId::new(0), bergraph::VertexId::new(1), ()),
+        (bergraph::VertexId::new(1), bergraph::VertexId::new(2), ()),
+        (bergraph::VertexId::new(2), bergraph::VertexId::new(3), ()),
+        (bergraph::VertexId::new(3), bergraph::VertexId::new(1), ()),
+        (bergraph::VertexId::new(3), bergraph::VertexId::new(4), ()),
+        (bergraph::VertexId::new(4), bergraph::VertexId::new(5), ()),
+        (bergraph::VertexId::new(5), bergraph::VertexId::new(6), ()),
+        (bergraph::VertexId::new(6), bergraph::VertexId::new(4), ()),
+        (bergraph::VertexId::new(6), bergraph::VertexId::new(7), ()),
+    ];
+    let (graph, _) = GraphBuilder::<bool, ()>::new()
+        .with_vertices(vec![false, true, true, true, true, true, true, false])
+        .build_csr_undirected::<u32>(&edges)
+        .unwrap();
+    let view = graph.filtered_view(|_, &keep| keep, |_| true);
+
+    let (compact, orig) =
+        bergraph::Graph::<(), bergraph::graph_edges::AdjCsr<(), u32, u32>>::compact_csr_undirected(
+            &view,
+        )
+        .unwrap();
+    assert_eq!(compact.len(), 6);
+
+    let bridge_edges = Bridges.visit_edges(&compact);
+    assert_eq!(bridge_edges.len(), 1);
+    let (a, b, key) = bridge_edges[0];
+    let edge = compact
+        .edges()
+        .of(a)
+        .find(|e| e.key == key)
+        .expect("bridge edge key must exist on endpoint");
+    assert_eq!(edge.to, b);
+    let pair = (
+        orig[a.id()].id().min(orig[b.id()].id()),
+        orig[a.id()].id().max(orig[b.id()].id()),
+    );
+    assert_eq!(pair, (3, 4));
+}
+
+#[test]
+fn multi_source_dijkstra_by_source_supports_source_dependent_weights() {
+    // Chain 0 --(1)-- 1 --(1)-- 2 --(1)-- 3
+    // Source 0 grows 3x faster (cost / 3.0) than source 3 (cost / 1.0), so 0 claims 0, 1, 2.
+    let edges = [
+        (bergraph::VertexId::new(0), bergraph::VertexId::new(1), 1.0),
+        (bergraph::VertexId::new(1), bergraph::VertexId::new(2), 1.0),
+        (bergraph::VertexId::new(2), bergraph::VertexId::new(3), 1.0),
+    ];
+    let (graph, _) = GraphBuilder::<(), f64>::new()
+        .with_vertices(vec![(); 4])
+        .build_csr_undirected::<u32>(&edges)
+        .unwrap();
+    let s0 = bergraph::VertexId::new(0);
+    let s3 = bergraph::VertexId::new(3);
+    let cost =
+        |e: &bergraph::graph_view::EdgeView<'_, f64, u32, bergraph::EdgeId<u32>>,
+         src: bergraph::VertexId<u32>| { if src == s0 { *e.data / 3.0 } else { *e.data } };
+
+    let reached = MultiSourceDijkstra::new(f64::INFINITY)
+        .visit_by_source(&graph, [s0, s3], cost)
+        .unwrap();
+    let mut owners = vec![bergraph::VertexId::new(99); 4];
+    for (v, r) in &reached {
+        owners[v.id()] = r.source;
+    }
+    assert_eq!(owners, vec![s0, s0, s0, s3]);
+
+    let mut streamed = Vec::new();
+    MultiSourceDijkstra::new(f64::INFINITY)
+        .visit_by_source_each(&graph, [s0, s3], cost, |v, r| streamed.push((v, r)))
+        .unwrap();
+    assert_eq!(streamed, reached);
+}
+
+#[test]
+fn connected_components_ids_and_visit_each_match_visit() {
+    let mut graph = GraphBuilder::<bool, ()>::new().build();
+    let _a = graph.add_vertex(true);
+    let _b = graph.add_vertex(false);
+    let c = graph.add_vertex(true);
+    let d = graph.add_vertex(true);
+    let _e = graph.add_vertex(true);
+    graph.edges_mut().add_edge(c, d, ());
+    let view = graph.filtered_view(|_, &keep| keep, |_| true);
+
+    let (ids, count) = ConnectedComponents.component_ids(&view);
+    assert_eq!(count, 3);
+    assert_eq!(ids, vec![Some(0), None, Some(1), Some(1), Some(2)]);
+
+    let mut visited = vec![None; graph.len()];
+    let stream_count = ConnectedComponents.visit_each(&view, |cid, v| {
+        visited[v.id()] = Some(cid as u32);
+    });
+    assert_eq!(stream_count, count);
+    assert_eq!(visited, ids);
 }

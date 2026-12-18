@@ -1,12 +1,14 @@
-//! Bellman-Ford shortest-path visit, available for any graph, directed or undirected: unlike
-//! [`Dijkstra`](super::Dijkstra), it tolerates negative edge weights and reports a negative
-//! cycle reachable from the start vertex instead of a path.
+//! Bellman-Ford shortest-path visit (queue-based SPFA), available for any graph, directed or
+//! undirected: unlike [`Dijkstra`](super::Dijkstra), it tolerates negative edge weights and
+//! reports a negative cycle reachable from the start vertex instead of a path.
+
+use std::collections::VecDeque;
 
 use crate::{
     edges::{GraphEdgeStorage, Weighted},
     graph::GraphView,
     vertices::{UnsignedId, VertexId},
-    visits::{VertexMarks, VisitError, VisitResult, reconstruct_path},
+    visits::{VisitError, VisitResult, reconstruct_path_slice},
 };
 
 /// Shortest path from a start vertex to `target`: the vertex sequence and its total weight.
@@ -14,8 +16,6 @@ use crate::{
 pub struct BellmanFord<I: UnsignedId> {
     target: VertexId<I>,
 }
-
-type WeightedEdges<I> = Vec<(VertexId<I>, VertexId<I>, f64)>;
 
 impl<I: UnsignedId> BellmanFord<I> {
     /// Search for the shortest path to `target`.
@@ -41,66 +41,68 @@ impl<I: UnsignedId> BellmanFord<I> {
             return Err(VisitError::VertexNotFound);
         }
 
-        let edges: WeightedEdges<S::Id> = view
-            .edges()
-            .all()
-            .map(|edge| (edge.from, edge.to, edge.data.weight()))
-            .collect();
+        let bound = view
+            .id_bound()
+            .max(start.id() + 1)
+            .max(self.target.id() + 1);
+        let mut distance = vec![f64::INFINITY; bound];
+        let mut previous = vec![None; bound];
+        let mut path_len = vec![0usize; bound];
+        let mut in_queue = vec![false; bound];
+        let mut queue = VecDeque::new();
 
-        let mut distance: VertexMarks<Option<f64>> = VertexMarks::new(None);
-        let mut previous: VertexMarks<Option<VertexId<S::Id>>> = VertexMarks::new(None);
-        distance.set(start, Some(0.0));
+        let start_idx = start.id();
+        distance[start_idx] = 0.0;
+        in_queue[start_idx] = true;
+        queue.push_back(start);
+        let mut reached_count = 1usize;
 
-        // `edges.len()` rounds always suffice: a shortest (simple) path uses each edge at most
-        // once, so it never needs more relaxation rounds than there are edges to settle.
-        for _ in 0..edges.len() {
-            let mut changed = false;
-            for &(from, to, weight) in &edges {
-                if relax(&mut distance, &mut previous, from, to, weight) {
-                    changed = true;
+        while let Some(u) = queue.pop_front() {
+            let u_idx = u.id();
+            in_queue[u_idx] = false;
+            let d_u = distance[u_idx];
+            let next_len = path_len[u_idx] + 1;
+
+            for edge in view.edges().of(u) {
+                let v = edge.to;
+                let v_idx = v.id();
+                if v_idx >= distance.len() {
+                    let new_len = v_idx + 1;
+                    distance.resize(new_len, f64::INFINITY);
+                    previous.resize(new_len, None);
+                    path_len.resize(new_len, 0);
+                    in_queue.resize(new_len, false);
+                }
+
+                let candidate = d_u + edge.data.weight();
+                if candidate < distance[v_idx] {
+                    if !distance[v_idx].is_finite() {
+                        reached_count += 1;
+                    }
+                    // A simple path among `reached_count` reached vertices has at most
+                    // `reached_count - 1` edges; exceeding it implies a negative cycle.
+                    if next_len >= reached_count {
+                        return Err(VisitError::NegativeCycle);
+                    }
+                    distance[v_idx] = candidate;
+                    previous[v_idx] = Some(u);
+                    path_len[v_idx] = next_len;
+                    if !in_queue[v_idx] {
+                        in_queue[v_idx] = true;
+                        queue.push_back(v);
+                    }
                 }
             }
-            if !changed {
-                break;
-            }
         }
 
-        // One extra round: if any edge can still be relaxed, a negative cycle reachable from
-        // `start` keeps driving some distance down forever.
-        for &(from, to, weight) in &edges {
-            if relax(&mut distance, &mut previous, from, to, weight) {
-                return Err(VisitError::NegativeCycle);
-            }
-        }
-
-        let Some(total) = *distance.get(self.target) else {
+        let total = distance[self.target.id()];
+        if !total.is_finite() {
             return Ok(None);
-        };
+        }
 
-        Ok(Some((reconstruct_path(self.target, &previous), total)))
+        Ok(Some((
+            reconstruct_path_slice(self.target, &previous),
+            total,
+        )))
     }
-}
-
-/// Relaxes a single edge, updating `to`'s distance and predecessor if going through `from`
-/// is cheaper. Returns whether it improved.
-fn relax<I: UnsignedId>(
-    distance: &mut VertexMarks<Option<f64>>,
-    previous: &mut VertexMarks<Option<VertexId<I>>>,
-    from: VertexId<I>,
-    to: VertexId<I>,
-    weight: f64,
-) -> bool {
-    let Some(from_distance) = *distance.get(from) else {
-        return false;
-    };
-    let candidate = from_distance + weight;
-    let improves = match *distance.get(to) {
-        None => true,
-        Some(known) => candidate < known,
-    };
-    if improves {
-        distance.set(to, Some(candidate));
-        previous.set(to, Some(from));
-    }
-    improves
 }

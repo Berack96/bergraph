@@ -7,8 +7,7 @@
 use crate::{
     edges::{GraphEdgeStorage, Weighted},
     graph::GraphView,
-    vertices::{UnsignedId, VertexId},
-    visits::VertexMarks,
+    vertices::VertexId,
 };
 
 /// One entry per selected edge, plus its weight.
@@ -29,27 +28,42 @@ impl MinimumSpanningTree {
     where
         S::Edge: Weighted,
     {
-        let mut edges: MstEdges<S::Id> = view
-            .edges()
-            .all()
-            .map(|edge| (edge.from, edge.to, edge.data.weight()))
-            .collect();
+        let mut bound = view.id_bound();
+        let mut edges: MstEdges<S::Id> = Vec::new();
+        for edge in view.edges().all() {
+            if edge.from == edge.to {
+                continue;
+            }
+            bound = bound.max(edge.from.id() + 1).max(edge.to.id() + 1);
+            edges.push((edge.from, edge.to, edge.data.weight()));
+        }
+        // Stable sort preserves exact deterministic tie-breaking by storage edge order.
         edges.sort_by(|a, b| a.2.total_cmp(&b.2));
 
-        let mut parent: VertexMarks<Option<VertexId<S::Id>>> = VertexMarks::new(None);
-        let mut mst = Vec::new();
+        // Combined parent/size array: negative values encode roots (`-size`), non-negative values
+        // encode parent indices, halving cache traffic compared to separate `parent` + `rank` arrays.
+        let mut dsu = vec![-1isize; bound];
+        let max_edges = view.len().saturating_sub(1);
+        let mut mst = Vec::with_capacity(max_edges);
         let mut total = 0.0;
 
         for (from, to, weight) in edges {
-            if from == to {
-                continue;
-            }
-            let root_from = find(&mut parent, from);
-            let root_to = find(&mut parent, to);
+            let root_from = find(&mut dsu, from.id());
+            let root_to = find(&mut dsu, to.id());
             if root_from != root_to {
-                parent.set(root_from, Some(root_to));
+                if dsu[root_from] > dsu[root_to] {
+                    // `root_from` has smaller size (less negative): attach it under `root_to`.
+                    dsu[root_to] += dsu[root_from];
+                    dsu[root_from] = root_to as isize;
+                } else {
+                    dsu[root_from] += dsu[root_to];
+                    dsu[root_to] = root_from as isize;
+                }
                 mst.push((from, to, weight));
                 total += weight;
+                if mst.len() == max_edges {
+                    break;
+                }
             }
         }
 
@@ -57,24 +71,17 @@ impl MinimumSpanningTree {
     }
 }
 
-/// Union-find lookup with path compression, iterative to keep the depth bounded regardless of
-/// graph size. Keyed by raw vertex id via [`VertexMarks`] rather than a `Vec` sized to
-/// `view.len()`, since ids from a [`GraphFilteredView`](crate::views::GraphFilteredView) aren't
-/// contiguous in `0..view.len()`. A vertex with no parent recorded is its own root.
-fn find<I: UnsignedId>(
-    parent: &mut VertexMarks<Option<VertexId<I>>>,
-    x: VertexId<I>,
-) -> VertexId<I> {
+/// Iterative union-find lookup with full path compression over the combined parent/size array.
+#[inline]
+fn find(dsu: &mut [isize], x: usize) -> usize {
     let mut root = x;
-    while let Some(next) = *parent.get(root) {
-        root = next;
+    while dsu[root] >= 0 {
+        root = dsu[root] as usize;
     }
     let mut current = x;
     while current != root {
-        let next = parent
-            .get(current)
-            .expect("non-root node has a parent link");
-        parent.set(current, Some(root));
+        let next = dsu[current] as usize;
+        dsu[current] = root as isize;
         current = next;
     }
     root

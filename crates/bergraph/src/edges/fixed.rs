@@ -42,13 +42,14 @@ impl<E: 'static + MaybeSerde, I: UnsignedId + MaybeSerde, const N: usize> GraphE
     type Id = I;
     type EdgeKey = ();
 
+    #[inline]
     fn of(&self, id: VertexId<I>) -> impl Iterator<Item = EdgeView<'_, E, I>> {
         let vert_id = id.id();
         self.edges
             .get(vert_id)
             .into_iter()
             .flatten()
-            .filter_map(move |edge| {
+            .map_while(move |edge| {
                 edge.as_ref()
                     .map(|edge| EdgeView::new(id, edge.to, &edge.data, ()))
             })
@@ -57,7 +58,7 @@ impl<E: 'static + MaybeSerde, I: UnsignedId + MaybeSerde, const N: usize> GraphE
     fn all(&self) -> impl Iterator<Item = EdgeView<'_, E, I>> {
         self.edges.iter().enumerate().flat_map(|(from_id, edges)| {
             let from_vertex = VertexId::new(from_id);
-            edges.iter().filter_map(move |edge| {
+            edges.iter().map_while(move |edge| {
                 edge.as_ref()
                     .map(|edge| EdgeView::new(from_vertex, edge.to, &edge.data, ()))
             })
@@ -66,20 +67,19 @@ impl<E: 'static + MaybeSerde, I: UnsignedId + MaybeSerde, const N: usize> GraphE
 
     fn get(&self, from: &VertexId<I>, to: &VertexId<I>) -> Option<&E> {
         self.edges
-            .get(from.id())
-            .and_then(|edges| {
-                edges
-                    .iter()
-                    .find(|edge| edge.as_ref().is_some_and(|edge| edge.to == *to))
-            })
-            .map(|edge| &edge.as_ref().unwrap().data)
+            .get(from.id())?
+            .iter()
+            .map_while(|edge| edge.as_ref())
+            .find(|edge| edge.to == *to)
+            .map(|edge| &edge.data)
     }
 
     fn has_edge(&self, from: &VertexId<I>, to: &VertexId<I>) -> bool {
         self.edges.get(from.id()).is_some_and(|edges| {
             edges
                 .iter()
-                .any(|edge| edge.as_ref().is_some_and(|edge| edge.to == *to))
+                .map_while(|edge| edge.as_ref())
+                .any(|edge| edge.to == *to)
         })
     }
 
@@ -90,7 +90,7 @@ impl<E: 'static + MaybeSerde, I: UnsignedId + MaybeSerde, const N: usize> GraphE
     fn count_of(&self, id: VertexId<I>) -> usize {
         self.edges
             .get(id.id())
-            .map(|edges| edges.iter().filter(|edge| edge.is_some()).count())
+            .map(|edges| edges.iter().take_while(|edge| edge.is_some()).count())
             .unwrap_or(0)
     }
 }
@@ -126,7 +126,8 @@ impl<E: 'static + MaybeSerde, I: UnsignedId + MaybeSerde, const N: usize> GraphE
     }
 
     fn with_edges(edges: Vec<Edge<E, I>>) -> Self {
-        let mut adj_list = Self::with_capacity(edges.len());
+        let vertex_count = edges.iter().map(|e| e.from.id() + 1).max().unwrap_or(0);
+        let mut adj_list = Self::with_capacity(vertex_count);
         for edge in edges {
             adj_list.add_edge_directed(edge.from, edge.to, edge.data);
         }
@@ -195,13 +196,23 @@ impl<E: 'static + MaybeSerde, I: UnsignedId + MaybeSerde, const N: usize>
 
     fn remove_edge_directed(&mut self, from: VertexId<I>, to: VertexId<I>) -> Option<E> {
         let edges = self.edges.get_mut(from.id())?;
-        let edge = edges
-            .iter_mut()
-            .find(|edge| edge.as_ref().is_some_and(|edge| edge.to == to))?;
-        let data = edge.take().map(|edge| edge.data);
-        if data.is_some() {
-            self.edge_count -= 1;
+        let mut pos = None;
+        let mut last = 0;
+        for (i, slot) in edges.iter().enumerate() {
+            let Some(edge) = slot else {
+                break;
+            };
+            if pos.is_none() && edge.to == to {
+                pos = Some(i);
+            }
+            last = i;
         }
-        data
+        let pos = pos?;
+        let removed = edges[pos].take().map(|edge| edge.data);
+        if pos != last {
+            edges[pos] = edges[last].take();
+        }
+        self.edge_count -= 1;
+        removed
     }
 }

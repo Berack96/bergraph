@@ -6,8 +6,6 @@
 //! [`add_edge_directed`](crate::edges::GraphEdgeStorageDirectedMut::add_edge_directed) instead for a trail over
 //! each undirected edge exactly once.
 
-use std::collections::VecDeque;
-
 use crate::{
     edges::GraphEdgeStorageDirected, graph::GraphView, vertices::VertexId, visits::VertexMarks,
 };
@@ -24,50 +22,46 @@ impl EulerianTrail {
         &self,
         view: &G,
     ) -> Option<Vec<VertexId<S::Id>>> {
-        // Counted via `children_of`/`parents_of` filtered to in-view endpoints, rather than
-        // `count_outgoing`/`count_incoming` directly: those aren't vertex-filtered, so an arc to
-        // or from a vertex a `GraphFilteredView` excludes would otherwise skew the degree
-        // balance and let the trail below walk into an excluded vertex.
-        let mut out_degree: VertexMarks<u32> = VertexMarks::new(0);
-        let mut in_degree: VertexMarks<u32> = VertexMarks::new(0);
+        // Counted via `children_of` filtered to in-view endpoints in a single O(V + E) pass,
+        // avoiding both unfiltered `count_incoming` and O(V * E) `parents_of` on `AdjList`.
+        let bound = view.id_bound();
+        let mut out_degree: VertexMarks<u32> = VertexMarks::with_len(bound, 0);
+        let mut in_degree: VertexMarks<u32> = VertexMarks::with_len(bound, 0);
+        let mut total_edges = 0usize;
         for v in view.ids() {
-            out_degree.set(
-                v,
-                view.edges()
-                    .children_of(v)
-                    .filter(|e| view.vertex(e.to).is_some())
-                    .count() as u32,
-            );
-            in_degree.set(
-                v,
-                view.edges()
-                    .parents_of(v)
-                    .filter(|e| view.vertex(e.from).is_some())
-                    .count() as u32,
-            );
+            let mut out = 0u32;
+            for e in view.edges().children_of(v) {
+                if view.vertex(e.to).is_some() {
+                    out += 1;
+                    *in_degree.get_mut(e.to) += 1;
+                }
+            }
+            out_degree.set(v, out);
+            total_edges += out as usize;
         }
-
-        let with_edges: Vec<VertexId<S::Id>> = view
-            .ids()
-            .filter(|&v| *out_degree.get(v) + *in_degree.get(v) > 0)
-            .collect();
-        if with_edges.is_empty() {
-            return None;
-        }
-        if !is_weakly_connected(view, &with_edges) {
+        if total_edges == 0 {
             return None;
         }
 
-        let mut start = with_edges[0];
+        let mut start = None;
+        let mut first_with_edges = None;
         let mut plus_ones = 0u32;
         let mut minus_ones = 0u32;
-        for &v in &with_edges {
-            let diff = *out_degree.get(v) as i64 - *in_degree.get(v) as i64;
+        for v in view.ids() {
+            let out = *out_degree.get(v);
+            let inc = *in_degree.get(v);
+            if out + inc == 0 {
+                continue;
+            }
+            if first_with_edges.is_none() {
+                first_with_edges = Some(v);
+            }
+            let diff = out as i64 - inc as i64;
             match diff {
                 0 => {}
                 1 => {
                     plus_ones += 1;
-                    start = v;
+                    start = Some(v);
                 }
                 -1 => minus_ones += 1,
                 _ => return None,
@@ -77,44 +71,12 @@ impl EulerianTrail {
             return None;
         }
 
-        Some(hierholzer(view, start))
+        let start = start.or(first_with_edges)?;
+        let trail = hierholzer(view, start, total_edges);
+        // Under the degree conditions above, Hierholzer consumes all arcs iff all edges belong
+        // to `start`'s weakly connected component.
+        (trail.len() == total_edges + 1).then_some(trail)
     }
-}
-
-/// Whether every vertex in `with_edges` is mutually reachable from the others, ignoring edge
-/// direction: a necessary condition for an Eulerian trail to exist.
-fn is_weakly_connected<V: 'static, S: GraphEdgeStorageDirected, G: GraphView<V, S>>(
-    view: &G,
-    with_edges: &[VertexId<S::Id>],
-) -> bool {
-    let mut visited: VertexMarks<bool> = VertexMarks::new(false);
-    let mut queue = VecDeque::from([with_edges[0]]);
-    visited.set(with_edges[0], true);
-    let mut visited_count = 1usize;
-
-    while let Some(v) = queue.pop_front() {
-        let mut neighbors: Vec<VertexId<S::Id>> = view
-            .edges()
-            .children_of(v)
-            .map(|e| e.to)
-            .filter(|&to| view.vertex(to).is_some())
-            .collect();
-        neighbors.extend(
-            view.edges()
-                .parents_of(v)
-                .map(|e| e.from)
-                .filter(|&from| view.vertex(from).is_some()),
-        );
-        for w in neighbors {
-            if !*visited.get(w) {
-                visited.set(w, true);
-                visited_count += 1;
-                queue.push_back(w);
-            }
-        }
-    }
-
-    visited_count == with_edges.len()
 }
 
 /// Hierholzer's algorithm, iterative: walks arbitrarily until stuck, then backtracks,
@@ -122,8 +84,10 @@ fn is_weakly_connected<V: 'static, S: GraphEdgeStorageDirected, G: GraphView<V, 
 fn hierholzer<V: 'static, S: GraphEdgeStorageDirected, G: GraphView<V, S>>(
     view: &G,
     start: VertexId<S::Id>,
+    total_edges: usize,
 ) -> Vec<VertexId<S::Id>> {
-    let mut adjacency: VertexMarks<Vec<VertexId<S::Id>>> = VertexMarks::new(Vec::new());
+    let mut adjacency: VertexMarks<Vec<VertexId<S::Id>>> =
+        VertexMarks::with_len(view.id_bound(), Vec::new());
     for v in view.ids() {
         adjacency.set(
             v,
@@ -136,7 +100,7 @@ fn hierholzer<V: 'static, S: GraphEdgeStorageDirected, G: GraphView<V, S>>(
     }
 
     let mut stack = vec![start];
-    let mut trail = Vec::new();
+    let mut trail = Vec::with_capacity(total_edges + 1);
 
     while let Some(&v) = stack.last() {
         if let Some(w) = adjacency.get_mut(v).pop() {

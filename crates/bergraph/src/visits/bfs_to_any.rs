@@ -43,7 +43,8 @@ impl<I: UnsignedId> BfsToAny<I> {
             return Err(VisitError::VertexNotFound);
         }
 
-        let mut is_target = VertexMarks::new(false);
+        let bound = view.id_bound();
+        let mut is_target = VertexMarks::with_len(bound, false);
         for &target in &self.targets {
             if view.vertex(target).is_none() {
                 return Err(VisitError::VertexNotFound);
@@ -51,8 +52,8 @@ impl<I: UnsignedId> BfsToAny<I> {
             is_target.set(target, true);
         }
 
-        let mut marks = VertexMarks::new(Mark::Unvisited);
-        let mut previous: VertexMarks<Option<VertexId<S::Id>>> = VertexMarks::new(None);
+        let mut marks = VertexMarks::with_len(bound, Mark::Unvisited);
+        let mut previous: VertexMarks<Option<VertexId<S::Id>>> = VertexMarks::with_len(bound, None);
         let mut queue = VecDeque::new();
 
         marks.set(start, Mark::Visited);

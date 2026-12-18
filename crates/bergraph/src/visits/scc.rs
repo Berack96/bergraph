@@ -1,20 +1,15 @@
-//! Strongly connected components visit, bound to directed graphs: Kosaraju's algorithm needs
-//! both outgoing and incoming edges, via [`GraphEdgeStorageDirected`].
-
-use std::collections::VecDeque;
+//! Strongly connected components visit, bound to directed graphs: Tarjan's algorithm in a
+//! single iterative pass over [`GraphEdgeStorageDirected::children_of`].
 
 use crate::{
-    edges::GraphEdgeStorageDirected,
-    graph::GraphView,
-    vertices::VertexId,
-    visits::{Mark, VertexMarks},
+    edges::GraphEdgeStorageDirected, graph::GraphView, vertices::VertexId, visits::VertexMarks,
 };
 
 /// One entry per strongly connected component, each holding its member vertices.
 pub type SccComponents<I> = Vec<Vec<VertexId<I>>>;
 
 /// Partitions every vertex the view exposes into strongly connected components: maximal sets
-/// of vertices mutually reachable from one another following edge direction. Kosaraju's
+/// of vertices mutually reachable from one another following edge direction. Tarjan's
 /// algorithm, run iteratively with explicit stacks so it never recurses, regardless of graph
 /// size.
 #[derive(Debug, Clone, Copy)]
@@ -26,63 +21,77 @@ impl StronglyConnectedComponents {
         &self,
         view: &G,
     ) -> SccComponents<S::Id> {
-        let mut successors: VertexMarks<Vec<VertexId<S::Id>>> = VertexMarks::new(Vec::new());
-        let mut predecessors: VertexMarks<Vec<VertexId<S::Id>>> = VertexMarks::new(Vec::new());
-        for vertex in view.ids() {
-            successors.set(
-                vertex,
-                view.edges().children_of(vertex).map(|e| e.to).collect(),
-            );
-            predecessors.set(
-                vertex,
-                view.edges().parents_of(vertex).map(|e| e.from).collect(),
-            );
-        }
+        let bound = view.id_bound();
+        let mut disc: VertexMarks<Option<u32>> = VertexMarks::with_len(bound, None);
+        let mut low: VertexMarks<u32> = VertexMarks::with_len(bound, 0);
+        let mut on_stack: VertexMarks<bool> = VertexMarks::with_len(bound, false);
+        let mut timer = 0u32;
 
-        // Pass 1: finish order of a DFS over successors (iterative, explicit stack).
-        let mut visited = VertexMarks::new(Mark::Unvisited);
-        let mut finish_order = Vec::new();
+        let mut tarjan_stack: Vec<VertexId<S::Id>> = Vec::new();
+        let mut neighbor_buf: Vec<VertexId<S::Id>> = Vec::new();
+        let mut dfs_stack: Vec<(VertexId<S::Id>, usize, usize, usize)> = Vec::new();
+        let mut components: SccComponents<S::Id> = Vec::new();
+
         for start in view.ids() {
-            if *visited.get(start) == Mark::Visited {
+            if disc.get(start).is_some() {
                 continue;
             }
-            visited.set(start, Mark::Visited);
-            let mut stack = vec![(start, 0usize)];
-            while let Some(&mut (vertex, ref mut next_child)) = stack.last_mut() {
-                if let Some(&child) = successors.get(vertex).get(*next_child) {
-                    *next_child += 1;
-                    if *visited.get(child) == Mark::Unvisited {
-                        visited.set(child, Mark::Visited);
-                        stack.push((child, 0));
+
+            disc.set(start, Some(timer));
+            low.set(start, timer);
+            timer += 1;
+            on_stack.set(start, true);
+            tarjan_stack.push(start);
+
+            let n_start = neighbor_buf.len();
+            neighbor_buf.extend(view.edges().children_of(start).map(|e| e.to));
+            let n_end = neighbor_buf.len();
+            dfs_stack.push((start, n_start, n_end, n_start));
+
+            while let Some(&mut (vertex, n_start, n_end, ref mut cursor)) = dfs_stack.last_mut() {
+                if *cursor >= n_end {
+                    dfs_stack.pop();
+                    neighbor_buf.truncate(n_start);
+                    let v_low = *low.get(vertex);
+                    if Some(v_low) == *disc.get(vertex) {
+                        let mut members = Vec::new();
+                        while let Some(w) = tarjan_stack.pop() {
+                            on_stack.set(w, false);
+                            members.push(w);
+                            if w == vertex {
+                                break;
+                            }
+                        }
+                        components.push(members);
+                    }
+                    if let Some(&(parent, _, _, _)) = dfs_stack.last() {
+                        let parent_low = (*low.get(parent)).min(v_low);
+                        low.set(parent, parent_low);
+                    }
+                    continue;
+                }
+
+                let child = neighbor_buf[*cursor];
+                *cursor += 1;
+
+                if let Some(child_disc) = *disc.get(child) {
+                    if *on_stack.get(child) {
+                        let updated = (*low.get(vertex)).min(child_disc);
+                        low.set(vertex, updated);
                     }
                 } else {
-                    finish_order.push(vertex);
-                    stack.pop();
-                }
-            }
-        }
+                    disc.set(child, Some(timer));
+                    low.set(child, timer);
+                    timer += 1;
+                    on_stack.set(child, true);
+                    tarjan_stack.push(child);
 
-        // Pass 2: walk predecessors in reverse finish order; each tree touched is one SCC.
-        let mut component_of: VertexMarks<Option<usize>> = VertexMarks::new(None);
-        let mut components: SccComponents<S::Id> = Vec::new();
-        for &start in finish_order.iter().rev() {
-            if component_of.get(start).is_some() {
-                continue;
-            }
-            let index = components.len();
-            component_of.set(start, Some(index));
-            let mut members = Vec::new();
-            let mut queue = VecDeque::from([start]);
-            while let Some(vertex) = queue.pop_front() {
-                members.push(vertex);
-                for &predecessor in predecessors.get(vertex) {
-                    if component_of.get(predecessor).is_none() {
-                        component_of.set(predecessor, Some(index));
-                        queue.push_back(predecessor);
-                    }
+                    let c_start = neighbor_buf.len();
+                    neighbor_buf.extend(view.edges().children_of(child).map(|e| e.to));
+                    let c_end = neighbor_buf.len();
+                    dfs_stack.push((child, c_start, c_end, c_start));
                 }
             }
-            components.push(members);
         }
 
         components

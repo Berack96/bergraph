@@ -48,10 +48,11 @@ where
     FV: Fn(VertexId<S::Id>, &V) -> bool,
     FE: Fn(&EdgeView<'_, S::Edge, S::Id, S::EdgeKey>) -> bool,
 {
+    #[inline]
     fn vertex(&self, id: VertexId<S::Id>) -> Option<&V> {
         self.graph
             .vertex(id)
-            .filter(|_| self.edges.vertex_in_view(id))
+            .filter(|v| self.edges.accepts_vertex(id, v))
     }
 
     fn len(&self) -> usize {
@@ -59,19 +60,26 @@ where
     }
 
     fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.ids().next().is_none()
     }
 
+    #[inline]
     fn edges(&self) -> &EdgeFilteredView<'a, V, S, FV, FE> {
         &self.edges
     }
 
     fn ids(&self) -> impl Iterator<Item = VertexId<S::Id>> {
-        (0..self.graph.vertices.len())
-            .map(VertexId::new)
-            .filter(move |&id| self.vertex(id).is_some())
+        self.graph
+            .vertices
+            .iter()
+            .enumerate()
+            .filter_map(move |(idx, v)| {
+                let id = VertexId::new(idx);
+                self.edges.accepts_vertex(id, v).then_some(id)
+            })
     }
 
+    #[inline]
     fn id_bound(&self) -> usize {
         self.graph.vertices.len()
     }

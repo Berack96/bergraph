@@ -8,6 +8,8 @@ use crate::{
     vertices::{UnsignedId, VertexId},
 };
 
+type ReverseEdges<VI, EI> = Vec<(VertexId<VI>, EdgeId<EI>)>;
+
 /// Static Compressed Sparse Row storage, built once from a full edge list. An edge's position in
 /// the packed arrays is its [`EdgeId`]; its data `E` is stored there too, free when `E = ()`.
 #[derive(Debug, Clone)]
@@ -22,7 +24,7 @@ pub struct AdjCsr<E = (), VI: UnsignedId = u32, EI: UnsignedId = u32> {
     #[cfg_attr(feature = "serde", serde(skip))]
     in_offsets: Vec<EI>,
     #[cfg_attr(feature = "serde", serde(skip))]
-    in_edges: Vec<EdgeId<EI>>,
+    in_edges: ReverseEdges<VI, EI>,
 }
 
 /// The serialized arrays of an [`AdjCsr`], checked by its `TryFrom` before they become one.
@@ -85,7 +87,7 @@ impl<E, VI: UnsignedId, EI: UnsignedId> TryFrom<CsrArrays<E, VI, EI>> for AdjCsr
             }
         }
         let (in_offsets, in_edges) = if twins.is_empty() {
-            Self::reverse_index(vertex_count, &targets)
+            Self::reverse_index(vertex_count, &offsets, &targets)
         } else {
             (Vec::new(), Vec::new())
         };
@@ -109,6 +111,8 @@ pub enum CsrError {
     TooManyEdges,
     /// An edge endpoint is not below the vertex count.
     VertexOutOfRange,
+    /// The input edges were not sorted in non-decreasing order of source vertex.
+    EdgesNotSorted,
 }
 
 impl fmt::Display for CsrError {
@@ -117,6 +121,7 @@ impl fmt::Display for CsrError {
             Self::TooManyVertices => "vertex count does not fit the vertex id type",
             Self::TooManyEdges => "edge count does not fit the edge index type",
             Self::VertexOutOfRange => "edge endpoint is not below the vertex count",
+            Self::EdgesNotSorted => "edges are not sorted in non-decreasing order of source vertex",
         })
     }
 }
@@ -138,7 +143,65 @@ impl<E, VI: UnsignedId, EI: UnsignedId> AdjCsr<E, VI, EI> {
     where
         E: Clone,
     {
-        Self::build(vertex_count, edges, false)
+        Self::build(vertex_count, edges, false, true)
+    }
+
+    /// Directed graph without building the incoming-edge reverse index.
+    ///
+    /// Opt-in optimization for directed graphs that only traverse outgoing edges (`of` /
+    /// `children_of`), cutting build time roughly in half and reducing memory usage. Calling
+    /// `parents_of` or `count_incoming` still works, falling back to an O(E) scan.
+    ///
+    /// # Errors
+    ///
+    /// [`CsrError::TooManyVertices`] or [`CsrError::TooManyEdges`] if a count does not fit its
+    /// index type, [`CsrError::VertexOutOfRange`] if an endpoint is not below `vertex_count`.
+    pub fn directed_forward_only(
+        vertex_count: usize,
+        edges: &[(VertexId<VI>, VertexId<VI>, E)],
+    ) -> Result<(Self, Vec<EdgeId<EI>>), CsrError>
+    where
+        E: Clone,
+    {
+        Self::build(vertex_count, edges, false, false)
+    }
+
+    /// Directed graph built in a single streaming pass from `edges` already sorted in
+    /// non-decreasing order of source vertex (`from`).
+    ///
+    /// Opt-in optimization when edges are generated or pre-sorted by source vertex: avoids the
+    /// counting-sort scatter pass and temporary index buffers. Because edges keep their input
+    /// order, input edge `i` always has [`EdgeId::new(i)`](EdgeId::new).
+    ///
+    /// # Errors
+    ///
+    /// [`CsrError::TooManyVertices`] or [`CsrError::TooManyEdges`] if a count does not fit its
+    /// index type, [`CsrError::VertexOutOfRange`] if an endpoint is not below `vertex_count`, or
+    /// [`CsrError::EdgesNotSorted`] if a source vertex decreases.
+    pub fn directed_from_sorted(
+        vertex_count: usize,
+        edges: &[(VertexId<VI>, VertexId<VI>, E)],
+    ) -> Result<Self, CsrError>
+    where
+        E: Clone,
+    {
+        Self::build_directed_sorted(vertex_count, edges, true)
+    }
+
+    /// Like [`directed_from_sorted`](Self::directed_from_sorted), also skipping the incoming-edge
+    /// reverse index (as [`directed_forward_only`](Self::directed_forward_only)).
+    ///
+    /// # Errors
+    ///
+    /// Same as [`directed_from_sorted`](Self::directed_from_sorted).
+    pub fn directed_from_sorted_forward_only(
+        vertex_count: usize,
+        edges: &[(VertexId<VI>, VertexId<VI>, E)],
+    ) -> Result<Self, CsrError>
+    where
+        E: Clone,
+    {
+        Self::build_directed_sorted(vertex_count, edges, false)
     }
 
     /// Undirected graph: each edge becomes two twin half-edges with a copy of its data each, one
@@ -155,11 +218,7 @@ impl<E, VI: UnsignedId, EI: UnsignedId> AdjCsr<E, VI, EI> {
     where
         E: Clone,
     {
-        Self::build(vertex_count, edges, true)
-    }
-
-    fn vertex_count(&self) -> usize {
-        self.offsets.len() - 1
+        Self::build(vertex_count, edges, true, false)
     }
 
     /// The reverse half-edge of `edge` in an undirected graph, `None` in a directed one.
@@ -167,10 +226,78 @@ impl<E, VI: UnsignedId, EI: UnsignedId> AdjCsr<E, VI, EI> {
         self.twins.get(edge.id()).copied()
     }
 
+    fn build_directed_sorted(
+        vertex_count: usize,
+        edges: &[(VertexId<VI>, VertexId<VI>, E)],
+        with_reverse_index: bool,
+    ) -> Result<Self, CsrError>
+    where
+        E: Clone,
+    {
+        if VI::try_from_usize(vertex_count).is_none() || vertex_count == usize::MAX {
+            return Err(CsrError::TooManyVertices);
+        }
+        let edge_count = edges.len();
+        EI::try_from_usize(edge_count).ok_or(CsrError::TooManyEdges)?;
+
+        let zero_ei = EI::try_from_usize(0).expect("0 fits every UnsignedId");
+        let mut offsets = vec![zero_ei; vertex_count + 1];
+        let mut targets = Vec::with_capacity(edge_count);
+        let zst_data = std::mem::size_of::<E>() == 0;
+        let mut data = if zst_data {
+            Vec::new()
+        } else {
+            Vec::with_capacity(edge_count)
+        };
+
+        let mut prev_from = 0usize;
+        for (idx, (from, to, edge_data)) in edges.iter().enumerate() {
+            let from_id = from.id();
+            let to_id = to.id();
+            if from_id >= vertex_count || to_id >= vertex_count {
+                return Err(CsrError::VertexOutOfRange);
+            }
+            if from_id < prev_from {
+                return Err(CsrError::EdgesNotSorted);
+            }
+            if from_id > prev_from {
+                let offset = EI::try_from_usize(idx).expect("idx < edge_count fits EI");
+                offsets[prev_from + 1..=from_id].fill(offset);
+                prev_from = from_id;
+            }
+            targets.push(*to);
+            if !zst_data {
+                data.push(edge_data.clone());
+            }
+        }
+        let end_offset = EI::try_from_usize(edge_count).expect("edge_count fits EI");
+        offsets[prev_from + 1..].fill(end_offset);
+
+        if zst_data && edge_count > 0 {
+            data = vec![edges[0].2.clone(); edge_count];
+        }
+
+        let (in_offsets, in_edges) = if with_reverse_index {
+            Self::reverse_index(vertex_count, &offsets, &targets)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+
+        Ok(Self {
+            offsets,
+            targets,
+            data,
+            twins: Vec::new(),
+            in_offsets,
+            in_edges,
+        })
+    }
+
     fn build(
         vertex_count: usize,
         edges: &[(VertexId<VI>, VertexId<VI>, E)],
         undirected: bool,
+        with_reverse_index: bool,
     ) -> Result<(Self, Vec<EdgeId<EI>>), CsrError>
     where
         E: Clone,
@@ -178,18 +305,17 @@ impl<E, VI: UnsignedId, EI: UnsignedId> AdjCsr<E, VI, EI> {
         if VI::try_from_usize(vertex_count).is_none() || vertex_count == usize::MAX {
             return Err(CsrError::TooManyVertices);
         }
-        if edges
-            .iter()
-            .any(|(from, to, _)| from.id() >= vertex_count || to.id() >= vertex_count)
-        {
-            return Err(CsrError::VertexOutOfRange);
-        }
 
         let mut offsets = vec![0usize; vertex_count + 1];
         for (from, to, _) in edges {
-            offsets[from.id() + 1] += 1;
-            if undirected && from != to {
-                offsets[to.id() + 1] += 1;
+            let from_id = from.id();
+            let to_id = to.id();
+            if from_id >= vertex_count || to_id >= vertex_count {
+                return Err(CsrError::VertexOutOfRange);
+            }
+            offsets[from_id + 1] += 1;
+            if undirected && from_id != to_id {
+                offsets[to_id + 1] += 1;
             }
         }
         for i in 1..offsets.len() {
@@ -198,15 +324,29 @@ impl<E, VI: UnsignedId, EI: UnsignedId> AdjCsr<E, VI, EI> {
         let edge_count = offsets[vertex_count];
         EI::try_from_usize(edge_count).ok_or(CsrError::TooManyEdges)?;
 
-        let mut cursor = offsets.clone();
+        let offsets_ei: Vec<EI> = offsets
+            .iter()
+            .map(|&offset| EI::try_from_usize(offset).expect("offsets never exceed the edge count"))
+            .collect();
+        // Reuse `offsets` as the scatter cursor to avoid cloning it.
+        let mut cursor = offsets;
         let mut targets = vec![VertexId::new(0); edge_count];
         // Input index of each half-edge, to copy its data into place once every edge is placed.
-        let mut inputs = vec![0; edge_count];
+        // Skipped when `E` is zero-sized (e.g. `()`), avoiding an O(E) temporary allocation.
+        let track_inputs = std::mem::size_of::<E>() != 0;
+        let mut inputs = if track_inputs {
+            vec![0; edge_count]
+        } else {
+            Vec::new()
+        };
         let mut place = |from: VertexId<VI>, to: VertexId<VI>, input: usize| {
-            let edge = cursor[from.id()];
-            cursor[from.id()] += 1;
+            let from_id = from.id();
+            let edge = cursor[from_id];
+            cursor[from_id] = edge + 1;
             targets[edge] = to;
-            inputs[edge] = input;
+            if track_inputs {
+                inputs[edge] = input;
+            }
             edge
         };
         let mut twins = if undirected {
@@ -229,18 +369,22 @@ impl<E, VI: UnsignedId, EI: UnsignedId> AdjCsr<E, VI, EI> {
             ids.push(EdgeId::new(forward));
         }
 
-        let offsets = offsets
-            .into_iter()
-            .map(|offset| EI::try_from_usize(offset).expect("offsets never exceed the edge count"))
-            .collect();
-        let data = inputs.iter().map(|&input| edges[input].2.clone()).collect();
-        let (in_offsets, in_edges) = if undirected {
-            (Vec::new(), Vec::new())
+        let data = if !track_inputs {
+            if edge_count == 0 {
+                Vec::new()
+            } else {
+                vec![edges[0].2.clone(); edge_count]
+            }
         } else {
-            Self::reverse_index(vertex_count, &targets)
+            inputs.iter().map(|&input| edges[input].2.clone()).collect()
+        };
+        let (in_offsets, in_edges) = if !undirected && with_reverse_index {
+            Self::reverse_index(vertex_count, &offsets_ei, &targets)
+        } else {
+            (Vec::new(), Vec::new())
         };
         let csr = Self {
-            offsets,
+            offsets: offsets_ei,
             targets,
             data,
             twins,
@@ -250,43 +394,48 @@ impl<E, VI: UnsignedId, EI: UnsignedId> AdjCsr<E, VI, EI> {
         Ok((csr, ids))
     }
 
-    /// Counting sort of the edge ids by target: the incoming edges of each vertex, in id order.
-    fn reverse_index(vertex_count: usize, targets: &[VertexId<VI>]) -> (Vec<EI>, Vec<EdgeId<EI>>) {
-        let mut offsets = vec![0usize; vertex_count + 1];
+    /// Counting sort of the incoming `(source, edge_id)` pairs by target, in edge id order.
+    fn reverse_index(
+        vertex_count: usize,
+        offsets: &[EI],
+        targets: &[VertexId<VI>],
+    ) -> (Vec<EI>, ReverseEdges<VI, EI>) {
+        let mut in_offsets = vec![0usize; vertex_count + 1];
         for to in targets {
-            offsets[to.id() + 1] += 1;
+            in_offsets[to.id() + 1] += 1;
         }
-        for i in 1..offsets.len() {
-            offsets[i] += offsets[i - 1];
+        for i in 1..in_offsets.len() {
+            in_offsets[i] += in_offsets[i - 1];
         }
-        let mut cursor = offsets.clone();
-        let mut edges = vec![EdgeId::new(0); targets.len()];
-        for (edge, to) in targets.iter().enumerate() {
-            edges[cursor[to.id()]] = EdgeId::new(edge);
-            cursor[to.id()] += 1;
-        }
-        let offsets = offsets
-            .into_iter()
-            .map(|offset| EI::try_from_usize(offset).expect("offsets never exceed the edge count"))
+        let in_offsets_ei: Vec<EI> = in_offsets
+            .iter()
+            .map(|&offset| EI::try_from_usize(offset).expect("offsets never exceed the edge count"))
             .collect();
-        (offsets, edges)
+        let mut cursor = in_offsets;
+        let mut edges = vec![(VertexId::new(0), EdgeId::new(0)); targets.len()];
+        for (from_idx, w) in offsets.windows(2).enumerate() {
+            let from = VertexId::new(from_idx);
+            let start = w[0].to_usize();
+            let end = w[1].to_usize();
+            for (offset, to) in targets[start..end].iter().enumerate() {
+                let to_id = to.id();
+                let pos = cursor[to_id];
+                cursor[to_id] = pos + 1;
+                edges[pos] = (from, EdgeId::new(start + offset));
+            }
+        }
+        (in_offsets_ei, edges)
     }
 
-    /// The vertex whose outgoing range holds `edge`.
-    fn source_of(&self, edge: usize) -> VertexId<VI> {
-        VertexId::new(
-            self.offsets
-                .partition_point(|offset| offset.to_usize() <= edge)
-                - 1,
-        )
-    }
-
+    #[inline]
     fn range_of(&self, id: VertexId<VI>) -> std::ops::Range<usize> {
         Self::range_in(&self.offsets, id)
     }
 
+    #[inline]
     fn range_in(offsets: &[EI], id: VertexId<VI>) -> std::ops::Range<usize> {
-        match (offsets.get(id.id()), offsets.get(id.id() + 1)) {
+        let idx = id.id();
+        match (offsets.get(idx), offsets.get(idx + 1)) {
             (Some(start), Some(end)) => start.to_usize()..end.to_usize(),
             _ => 0..0,
         }
@@ -301,31 +450,54 @@ impl<E: 'static + MaybeSerde, VI: UnsignedId + MaybeSerde, EI: UnsignedId + Mayb
     type EdgeKey = EdgeId<EI>;
 
     fn all(&self) -> impl Iterator<Item = EdgeView<'_, E, VI, EdgeId<EI>>> {
-        (0..self.vertex_count()).flat_map(move |from| self.of(VertexId::new(from)))
+        self.offsets
+            .windows(2)
+            .enumerate()
+            .flat_map(move |(from_idx, w)| {
+                let from = VertexId::new(from_idx);
+                let start = w[0].to_usize();
+                let end = w[1].to_usize();
+                self.targets[start..end]
+                    .iter()
+                    .zip(&self.data[start..end])
+                    .enumerate()
+                    .map(move |(offset, (&to, data))| {
+                        EdgeView::new(from, to, data, EdgeId::new(start + offset))
+                    })
+            })
     }
 
     fn count(&self) -> usize {
         self.targets.len()
     }
 
+    #[inline]
     fn of(&self, id: VertexId<VI>) -> impl Iterator<Item = EdgeView<'_, E, VI, EdgeId<EI>>> {
-        self.range_of(id).map(move |edge| {
-            EdgeView::new(id, self.targets[edge], &self.data[edge], EdgeId::new(edge))
-        })
+        let range = self.range_of(id);
+        let start = range.start;
+        self.targets[range.clone()]
+            .iter()
+            .zip(&self.data[range])
+            .enumerate()
+            .map(move |(offset, (&to, data))| {
+                EdgeView::new(id, to, data, EdgeId::new(start + offset))
+            })
     }
 
+    #[inline]
     fn count_of(&self, id: VertexId<VI>) -> usize {
         self.range_of(id).len()
     }
 
     fn get(&self, from: &VertexId<VI>, to: &VertexId<VI>) -> Option<&E> {
-        self.range_of(*from)
-            .find(|&edge| self.targets[edge] == *to)
-            .map(|edge| &self.data[edge])
+        let range = self.range_of(*from);
+        let pos = self.targets[range.clone()].iter().position(|t| t == to)?;
+        Some(&self.data[range.start + pos])
     }
 
     fn has_edge(&self, from: &VertexId<VI>, to: &VertexId<VI>) -> bool {
-        self.range_of(*from).any(|edge| self.targets[edge] == *to)
+        let range = self.range_of(*from);
+        self.targets[range].contains(to)
     }
 }
 
@@ -345,26 +517,33 @@ impl<E: 'static + MaybeSerde, VI: UnsignedId + MaybeSerde, EI: UnsignedId + Mayb
         &self,
         id: VertexId<VI>,
     ) -> impl Iterator<Item = EdgeView<'_, E, VI, EdgeId<EI>>> {
-        // Exactly one of the two is non-empty: the reverse index is built only without twins.
+        // Three mutually exclusive cases:
+        // 1. Undirected (`!twins.is_empty()`): reverse half-edges via `twins`.
+        // 2. Directed with reverse index (`!in_offsets.is_empty()`): O(in-degree) via `in_edges`.
+        // 3. Forward-only directed (both empty): O(E) fallback scan over `all()`.
+        let has_reverse = !self.in_offsets.is_empty();
+        let has_twins = !self.twins.is_empty();
         let directed = self.in_edges[Self::range_in(&self.in_offsets, id)]
             .iter()
-            .map(|edge| (edge.id(), self.source_of(edge.id())));
-        let twins = if self.twins.is_empty() {
-            0..0
-        } else {
-            self.range_of(id)
-        }
-        .map(|edge| (self.twins[edge].id(), self.targets[edge]));
-        directed
-            .chain(twins)
-            .map(move |(edge, from)| EdgeView::new(from, id, &self.data[edge], EdgeId::new(edge)))
+            .map(move |&(from, edge)| EdgeView::new(from, id, &self.data[edge.id()], edge));
+        let twins = if has_twins { self.range_of(id) } else { 0..0 }.map(move |edge| {
+            let twin = self.twins[edge];
+            EdgeView::new(self.targets[edge], id, &self.data[twin.id()], twin)
+        });
+        let fallback = (!has_reverse && !has_twins)
+            .then(|| self.all().filter(move |edge| edge.to == id))
+            .into_iter()
+            .flatten();
+        directed.chain(twins).chain(fallback)
     }
 
     fn count_incoming(&self, id: VertexId<VI>) -> usize {
-        if self.twins.is_empty() {
+        if !self.twins.is_empty() {
+            self.count_of(id)
+        } else if !self.in_offsets.is_empty() {
             Self::range_in(&self.in_offsets, id).len()
         } else {
-            self.count_of(id)
+            self.targets.iter().filter(|&&to| to == id).count()
         }
     }
 

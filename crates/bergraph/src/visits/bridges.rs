@@ -8,6 +8,10 @@ use crate::{edges::GraphEdgeStorage, graph::GraphView, vertices::VertexId, visit
 /// reported once, in an arbitrary direction (undirected edges have no canonical one).
 pub type BridgeEdges<I> = Vec<(VertexId<I>, VertexId<I>)>;
 
+/// One entry per bridge: `(from, to, edge_key)` of an edge whose removal would split its component
+/// in two. Each is reported once, in an arbitrary direction.
+pub type BridgeEdgeKeys<I, K> = Vec<(VertexId<I>, VertexId<I>, K)>;
+
 /// Finds every bridge in the view: an edge that is the only path between the two components
 /// it would split into if removed.
 #[derive(Debug, Clone, Copy)]
@@ -19,7 +23,20 @@ impl Bridges {
         &self,
         view: &G,
     ) -> BridgeEdges<S::Id> {
-        tarjan_low_link(view).0
+        let mut bridges = Vec::new();
+        tarjan_low_link::<_, _, _, true, false>(view, |a, b, _| bridges.push((a, b)));
+        bridges
+    }
+
+    /// Same as [`visit`](Self::visit), also returning each bridge's [`GraphEdgeStorage::EdgeKey`],
+    /// avoiding a neighbor scan to recover the edge id.
+    pub fn visit_edges<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
+        &self,
+        view: &G,
+    ) -> BridgeEdgeKeys<S::Id, S::EdgeKey> {
+        let mut bridges = Vec::new();
+        tarjan_low_link::<_, _, _, true, false>(view, |a, b, key| bridges.push((a, b, key)));
+        bridges
     }
 }
 
@@ -34,21 +51,29 @@ impl ArticulationPoints {
         &self,
         view: &G,
     ) -> Vec<VertexId<S::Id>> {
-        tarjan_low_link(view).1
+        tarjan_low_link::<_, _, _, false, true>(view, |_, _, _| {})
     }
 }
 
-/// Tarjan's low-link DFS, run once for both [`Bridges`] and [`ArticulationPoints`]: they
-/// examine the exact same DFS tree, just under different conditions on the same `disc`/`low`
-/// values, so there is no reason to walk the graph twice.
-fn tarjan_low_link<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
+/// Tarjan's low-link DFS, specialized at compile time for [`Bridges`] and [`ArticulationPoints`].
+fn tarjan_low_link<
+    V: 'static,
+    S: GraphEdgeStorage,
+    G: GraphView<V, S>,
+    const WANT_BRIDGES: bool,
+    const WANT_CUTS: bool,
+>(
     view: &G,
-) -> (BridgeEdges<S::Id>, Vec<VertexId<S::Id>>) {
-    let mut disc: VertexMarks<Option<u32>> = VertexMarks::new(None);
-    let mut low: VertexMarks<u32> = VertexMarks::new(0);
-    let mut is_cut: VertexMarks<bool> = VertexMarks::new(false);
+    mut on_bridge: impl FnMut(VertexId<S::Id>, VertexId<S::Id>, S::EdgeKey),
+) -> Vec<VertexId<S::Id>> {
+    let bound = view.id_bound();
+    let mut disc: VertexMarks<Option<u32>> = VertexMarks::with_len(bound, None);
+    let mut low: VertexMarks<u32> = VertexMarks::with_len(bound, 0);
+    let mut is_cut: VertexMarks<bool> =
+        VertexMarks::with_len(if WANT_CUTS { bound } else { 0 }, false);
     let mut timer = 0u32;
-    let mut bridges = Vec::new();
+    let mut neighbor_buf: Vec<(VertexId<S::Id>, S::EdgeKey)> = Vec::new();
+    let mut stack = Vec::new();
 
     for root in view.ids() {
         if disc.get(root).is_some() {
@@ -59,53 +84,66 @@ fn tarjan_low_link<V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
         timer += 1;
         let mut root_children = 0u32;
 
-        let root_neighbors: Vec<VertexId<S::Id>> = view.edges().of(root).map(|e| e.to).collect();
-        let mut stack = vec![(root, None::<VertexId<S::Id>>, root_neighbors, 0usize)];
+        let start = neighbor_buf.len();
+        neighbor_buf.extend(view.edges().of(root).map(|e| (e.to, e.key)));
+        let end = neighbor_buf.len();
+        stack.push((root, None, start, end, start));
 
-        while let Some((vertex, parent, neighbors, mut index)) = stack.pop() {
-            if index >= neighbors.len() {
-                if let Some(p) = parent {
+        while let Some(&mut (vertex, parent, start, end, ref mut index)) = stack.last_mut() {
+            if *index >= end {
+                stack.pop();
+                neighbor_buf.truncate(start);
+                if let Some((p, p_edge)) = parent {
                     let child_low = *low.get(vertex);
                     low.set(p, (*low.get(p)).min(child_low));
                     let parent_disc = disc
                         .get(p)
                         .expect("a parent is discovered before its child");
-                    if child_low > parent_disc {
-                        bridges.push((p, vertex));
+                    if WANT_BRIDGES && child_low > parent_disc {
+                        on_bridge(p, vertex, p_edge);
                     }
-                    if p != root && child_low >= parent_disc {
+                    if WANT_CUTS && p != root && child_low >= parent_disc {
                         is_cut.set(p, true);
                     }
                 }
                 continue;
             }
 
-            let next = neighbors[index];
-            index += 1;
-            if Some(next) == parent {
-                stack.push((vertex, parent, neighbors, index));
-            } else if let Some(next_disc) = *disc.get(next) {
+            let (next, edge_key) = neighbor_buf[*index];
+            *index += 1;
+            if parent.is_some_and(|(p, _)| p == next) {
+                continue;
+            }
+            if let Some(next_disc) = *disc.get(next) {
                 low.set(vertex, (*low.get(vertex)).min(next_disc));
-                stack.push((vertex, parent, neighbors, index));
             } else {
-                if vertex == root {
+                if WANT_CUTS && vertex == root {
                     root_children += 1;
                 }
                 disc.set(next, Some(timer));
                 low.set(next, timer);
                 timer += 1;
-                let next_neighbors: Vec<VertexId<S::Id>> =
-                    view.edges().of(next).map(|e| e.to).collect();
-                stack.push((vertex, parent, neighbors, index));
-                stack.push((next, Some(vertex), next_neighbors, 0));
+                let next_start = neighbor_buf.len();
+                neighbor_buf.extend(view.edges().of(next).map(|e| (e.to, e.key)));
+                let next_end = neighbor_buf.len();
+                stack.push((
+                    next,
+                    Some((vertex, edge_key)),
+                    next_start,
+                    next_end,
+                    next_start,
+                ));
             }
         }
 
-        if root_children > 1 {
+        if WANT_CUTS && root_children > 1 {
             is_cut.set(root, true);
         }
     }
 
-    let articulation_points = view.ids().filter(|&id| *is_cut.get(id)).collect();
-    (bridges, articulation_points)
+    if WANT_CUTS {
+        view.ids().filter(|&id| *is_cut.get(id)).collect()
+    } else {
+        Vec::new()
+    }
 }
