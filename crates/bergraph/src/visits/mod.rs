@@ -33,7 +33,7 @@ mod transitive_closure;
 
 pub use astar::AStar;
 pub use bellman_ford::BellmanFord;
-pub use bfs::Bfs;
+pub use bfs::{Bfs, BfsBuffers};
 pub use bfs_to_any::BfsToAny;
 pub use biconnected::{BiconnectedComponents, BiconnectedEdges};
 pub use bipartite::{Bipartite, Bipartition};
