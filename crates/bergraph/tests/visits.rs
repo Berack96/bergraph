@@ -1982,13 +1982,13 @@ fn bfs_buffers_reused_across_visits_and_graphs_give_the_same_results() {
             let third = ids[(i * 3 + 1) % ids.len()];
 
             assert_eq!(
-                Bfs.visit_with_buffers(&mut buffers, &view, start).unwrap(),
+                Bfs.visit_with(&mut buffers, &view, start).unwrap(),
                 Bfs.visit(&view, start).unwrap()
             );
             for targets in [vec![], vec![other], vec![other, third, other]] {
                 let search = BfsToAny::new(targets);
                 let found = search
-                    .visit_with_buffers(&mut buffers, &view, start)
+                    .visit_with(&mut buffers, &view, start)
                     .unwrap()
                     .map(|(path, target)| (path.to_vec(), target));
                 assert_eq!(found, search.visit(&view, start).unwrap());
@@ -1996,7 +1996,7 @@ fn bfs_buffers_reused_across_visits_and_graphs_give_the_same_results() {
             let sources = [start, other, start, third];
             assert_eq!(
                 MultiSourceBfs
-                    .visit_with_buffers(&mut buffers, &view, sources)
+                    .visit_with(&mut buffers, &view, sources)
                     .unwrap(),
                 MultiSourceBfs.visit(&view, sources).unwrap()
             );
@@ -2013,36 +2013,33 @@ fn bfs_buffers_visits_report_missing_vertices_and_stay_usable() {
     let mut buffers = BfsBuffers::default();
     let error = VisitError::VertexNotFound;
 
-    assert_eq!(
-        Bfs.visit_with_buffers(&mut buffers, &graph, missing),
-        Err(error)
-    );
+    assert_eq!(Bfs.visit_with(&mut buffers, &graph, missing), Err(error));
     assert_eq!(
         Bfs.visit_within(&mut buffers, &graph, missing, 1, |_, _| true),
         Err(error)
     );
     assert_eq!(
-        BfsToAny::new([a]).visit_with_buffers(&mut buffers, &graph, missing),
+        BfsToAny::new([a]).visit_with(&mut buffers, &graph, missing),
         Err(error)
     );
     // Both fail after marking `a`, which the next visits must not see.
     assert_eq!(
-        BfsToAny::new([a, missing]).visit_with_buffers(&mut buffers, &graph, a),
+        BfsToAny::new([a, missing]).visit_with(&mut buffers, &graph, a),
         Err(error)
     );
     assert_eq!(
         BfsToAny::new([d])
-            .visit_with_buffers(&mut buffers, &graph, a)
+            .visit_with(&mut buffers, &graph, a)
             .unwrap()
             .map(|(path, target)| (path.len(), target)),
         Some((3, d))
     );
     assert_eq!(
-        MultiSourceBfs.visit_with_buffers(&mut buffers, &graph, [a, missing]),
+        MultiSourceBfs.visit_with(&mut buffers, &graph, [a, missing]),
         Err(error)
     );
     assert_eq!(
-        Bfs.visit_with_buffers(&mut buffers, &graph, a).unwrap(),
+        Bfs.visit_with(&mut buffers, &graph, a).unwrap(),
         Bfs.visit(&graph, a).unwrap()
     );
 }
@@ -2055,10 +2052,7 @@ fn bfs_buffers_grow_for_edges_past_the_last_vertex() {
     let graph = bergraph::Graph::new(vec![()], storage);
 
     let mut buffers = BfsBuffers::default();
-    assert_eq!(
-        Bfs.visit_with_buffers(&mut buffers, &graph, a).unwrap(),
-        [a, past]
-    );
+    assert_eq!(Bfs.visit_with(&mut buffers, &graph, a).unwrap(), [a, past]);
 }
 
 #[test]
@@ -2106,9 +2100,7 @@ fn bfs_visit_within_stops_at_the_nearest_match() {
     let at_start = Bfs.visit_within(&mut buffers, &graph, ids[0], 0, |v, _| v == ids[0]);
     assert_eq!(at_start, Ok(Some((ids[0], 0))));
     assert_eq!(
-        Bfs.visit_with_buffers(&mut buffers, &graph, ids[0])
-            .unwrap()
-            .len(),
+        Bfs.visit_with(&mut buffers, &graph, ids[0]).unwrap().len(),
         25
     );
 }

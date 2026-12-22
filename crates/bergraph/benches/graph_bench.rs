@@ -317,7 +317,7 @@ fn bfs_to_any_local_reused_buffers(bencher: divan::Bencher) {
     let mut buffers = BfsBuffers::default();
     bencher.bench_local(|| {
         search
-            .visit_with_buffers(&mut buffers, &graph, start)
+            .visit_with(&mut buffers, &graph, start)
             .unwrap()
             .map(|(path, _)| path.len())
     });

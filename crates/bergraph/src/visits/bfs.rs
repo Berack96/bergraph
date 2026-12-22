@@ -117,7 +117,7 @@ impl Bfs {
     /// # Errors
     ///
     /// [`VisitError::VertexNotFound`] if `start` is not in `view`.
-    pub fn visit_with_buffers<'b, V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
+    pub fn visit_with<'b, V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
         &self,
         buffers: &'b mut BfsBuffers<S::Id>,
         view: &G,
@@ -192,12 +192,12 @@ mod tests {
 
         let mut buffers = BfsBuffers::default();
         // Leaves the stamps of the first generation, the one in use again after wrapping.
-        Bfs.visit_with_buffers(&mut buffers, &graph, a).unwrap();
+        Bfs.visit_with(&mut buffers, &graph, a).unwrap();
         let first = buffers.generation;
         buffers.generation = u32::MAX - 3;
 
         for expected in [u32::MAX - 1, first, first + 2] {
-            let order = Bfs.visit_with_buffers(&mut buffers, &graph, a).unwrap();
+            let order = Bfs.visit_with(&mut buffers, &graph, a).unwrap();
             assert_eq!(order, [a, b, c]);
             assert_eq!(buffers.generation, expected);
         }
@@ -205,11 +205,11 @@ mod tests {
         // Stops at `a`, leaving the unreached `b` stamped as a target.
         let mut buffers = BfsBuffers::default();
         BfsToAny::new([a, b])
-            .visit_with_buffers(&mut buffers, &graph, a)
+            .visit_with(&mut buffers, &graph, a)
             .unwrap();
         buffers.generation = u32::MAX - 1;
         let found = BfsToAny::new([c])
-            .visit_with_buffers(&mut buffers, &graph, a)
+            .visit_with(&mut buffers, &graph, a)
             .unwrap();
         assert_eq!(found, Some((&[a, b, c][..], c)));
     }

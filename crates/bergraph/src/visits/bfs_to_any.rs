@@ -84,7 +84,7 @@ impl<I: UnsignedId> BfsToAny<I> {
     /// # Errors
     ///
     /// [`VisitError::VertexNotFound`] if `start` or any target is not in `view`.
-    pub fn visit_with_buffers<'b, V: 'static, S: GraphEdgeStorage<Id = I>, G: GraphView<V, S>>(
+    pub fn visit_with<'b, V: 'static, S: GraphEdgeStorage<Id = I>, G: GraphView<V, S>>(
         &self,
         buffers: &'b mut BfsBuffers<I>,
         view: &G,

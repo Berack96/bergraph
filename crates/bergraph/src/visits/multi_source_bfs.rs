@@ -91,7 +91,7 @@ impl MultiSourceBfs {
     /// # Errors
     ///
     /// [`VisitError::VertexNotFound`] if a source is not in `view`.
-    pub fn visit_with_buffers<'b, V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
+    pub fn visit_with<'b, V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
         &self,
         buffers: &'b mut BfsBuffers<S::Id>,
         view: &G,
