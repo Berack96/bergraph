@@ -43,8 +43,8 @@ pub mod graph_view {
 pub mod graph_visit {
     pub use super::visits::{
         AStar, AllSimplePaths, ArticulationPoints, BellmanFord, BetweennessCentrality, Bfs,
-        BfsToAny, BiconnectedComponents, BiconnectedEdges, BidirectionalSearchBuffers, Bipartite,
-        Bipartition, BridgeEdgeKeys, BridgeEdges, Bridges, Centrality, Components,
+        BfsBuffers, BfsToAny, BiconnectedComponents, BiconnectedEdges, BidirectionalSearchBuffers,
+        Bipartite, Bipartition, BridgeEdgeKeys, BridgeEdges, Bridges, Centrality, Components,
         ConnectedComponents, CycleDetection, Dfs, Dijkstra, DijkstraReached, DijkstraReaching,
         Eccentricities, Eccentricity, EulerianTrail, Flooded, Flooding, MaxFlow, MinCutEdges,
         MinimumSpanningTree, MstEdges, MultiSourceBfs, MultiSourceDijkstra, PriorityFlood,

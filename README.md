@@ -12,7 +12,7 @@ A graph library for Rust focused on memory efficiency, interchangeable edge stor
 - **Interchangeable edge storages**: pick between dynamic adjacency lists, fixed-degree lists, dense adjacency matrices, or immutable Compressed Sparse Row (CSR) layouts without changing algorithm code.
 - **Compact vertex and edge IDs**: generic over unsigned integer IDs (`u8`, `u16`, `u32`, `u64`, `u128`, `usize`; defaults to `u32`).
 - **Zero-copy filtered views**: run any algorithm over vertex/edge subgraphs via [`GraphFilteredView`](https://docs.rs/bergraph/latest/bergraph/graph_view/struct.GraphFilteredView.html) without cloning the graph.
-- **Reusable scratch buffers**: pass [`SearchBuffers`](https://docs.rs/bergraph/latest/bergraph/graph_visit/struct.SearchBuffers.html) across repeated queries to avoid per-visit allocations.
+- **Reusable scratch buffers**: pass [`SearchBuffers`](https://docs.rs/bergraph/latest/bergraph/graph_visit/struct.SearchBuffers.html) (weighted searches) or [`BfsBuffers`](https://docs.rs/bergraph/latest/bergraph/graph_visit/struct.BfsBuffers.html) (breadth-first visits) across repeated queries to avoid per-visit allocations.
 - **Optional serialization**: opt-in `serde` support for graphs, IDs, and storages.
 
 ## Installation
@@ -103,6 +103,29 @@ graph.edges_mut().add_edge(b, c, 10.0);
 let view = graph.filtered_view(|_, _| true, |edge| *edge.data <= 5.0);
 let reached = Bfs.visit(&view, a).unwrap();
 assert_eq!(reached, vec![a, b]);
+```
+
+## Bounded Local Queries
+
+`Bfs::visit_within` stops at a maximum depth or at the first vertex the callback accepts. A reused `BfsBuffers` is not cleared between queries, so on sparse storages a query costs only the vertices and edges it scans, whatever the graph size (`AdjMatrix` scans a full row per vertex):
+
+```rust
+use bergraph::{
+    GraphBuilder,
+    graph_edges::GraphEdgeStorageMut,
+    graph_visit::{Bfs, BfsBuffers},
+};
+
+let mut graph = GraphBuilder::<&str, ()>::new().build();
+let plain = graph.add_vertex("plain");
+let forest = graph.add_vertex("forest");
+graph.edges_mut().add_edge(plain, forest, ());
+
+let mut buffers = BfsBuffers::default();
+let nearest = Bfs
+    .visit_within(&mut buffers, &graph, plain, 3, |cell, _depth| cell == forest)
+    .unwrap();
+assert_eq!(nearest, Some((forest, 1)));
 ```
 
 ## Algorithms

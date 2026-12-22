@@ -4,7 +4,7 @@ use crate::{
     edges::GraphEdgeStorage,
     graph::GraphView,
     vertices::{UnsignedId, VertexId},
-    visits::{Mark, VertexMarks, VisitError, VisitResult},
+    visits::{BfsBuffers, Mark, VertexMarks, VisitError, VisitResult},
 };
 
 /// Distance from, and identity of, the source that reached a vertex first.
@@ -18,6 +18,9 @@ pub struct Reached<I: UnsignedId> {
 
 /// One `(vertex, reached)` entry per vertex a multi-source visit reached.
 pub type Reaching<I> = Vec<(VertexId<I>, Reached<I>)>;
+
+/// Same as [`Reaching`], borrowed from the visit's buffers.
+type ReachingSlice<'b, I> = &'b [(VertexId<I>, Reached<I>)];
 
 /// Breadth-first traversal from several start vertices at once: every reachable vertex is
 /// attributed to whichever source's wavefront reaches it first, ties broken by `sources`
@@ -80,5 +83,49 @@ impl MultiSourceBfs {
         }
 
         Ok(order)
+    }
+
+    /// Same as [`visit`](Self::visit), reusing `buffers` instead of allocating new ones; the
+    /// result borrows from them.
+    ///
+    /// # Errors
+    ///
+    /// [`VisitError::VertexNotFound`] if a source is not in `view`.
+    pub fn visit_with<'b, V: 'static, S: GraphEdgeStorage, G: GraphView<V, S>>(
+        &self,
+        buffers: &'b mut BfsBuffers<S::Id>,
+        view: &G,
+        sources: impl IntoIterator<Item = VertexId<S::Id>>,
+    ) -> VisitResult<ReachingSlice<'b, S::Id>> {
+        buffers.prepare(view.id_bound());
+
+        for source in sources {
+            if view.vertex(source).is_none() {
+                return Err(VisitError::VertexNotFound);
+            }
+            if buffers.mark(source) {
+                let distance = 0;
+                buffers
+                    .reaching
+                    .push((source, Reached { distance, source }));
+            }
+        }
+
+        let mut head = 0;
+        while head < buffers.reaching.len() {
+            let (current, Reached { distance, source }) = buffers.reaching[head];
+            head += 1;
+            let distance = distance + 1;
+
+            for edge in view.edges().of(current) {
+                if buffers.mark(edge.to) {
+                    buffers
+                        .reaching
+                        .push((edge.to, Reached { distance, source }));
+                }
+            }
+        }
+
+        Ok(&buffers.reaching)
     }
 }

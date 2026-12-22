@@ -4,7 +4,7 @@ use bergraph::{
         AdjCsr, AdjList, AdjListFixed, AdjMatrix, GraphEdgeStorage, GraphEdgeStorageDirectedMut,
         GraphEdgeStorageMut,
     },
-    graph_visit::{Dijkstra, MultiSourceDijkstra, PriorityFlood},
+    graph_visit::{Bfs, BfsBuffers, BfsToAny, Dijkstra, MultiSourceDijkstra, PriorityFlood},
 };
 
 #[global_allocator]
@@ -276,6 +276,50 @@ fn priority_flood_unordered(bencher: divan::Bencher) {
         PriorityFlood
             .visit_unordered(&graph, seeds.iter().copied(), |v| height[v.id()])
             .unwrap()
+    });
+}
+
+/// Middle of the lattice, and a vertex 10 edges away from it.
+fn local_query() -> (VertexId<u32>, VertexId<u32>) {
+    let middle = (LATTICE_SIDE / 2) * LATTICE_SIDE + LATTICE_SIDE / 2;
+    (VertexId::new(middle), VertexId::new(middle + 10))
+}
+
+#[divan::bench]
+fn bfs_within_radius_10_reused_buffers(bencher: divan::Bencher) {
+    let (graph, _) = build_lattice();
+    let (start, _) = local_query();
+    let mut buffers = BfsBuffers::default();
+    bencher.bench_local(|| {
+        let mut count = 0;
+        Bfs.visit_within(&mut buffers, &graph, start, 10, |_, _| {
+            count += 1;
+            false
+        })
+        .unwrap();
+        count
+    });
+}
+
+#[divan::bench]
+fn bfs_to_any_local(bencher: divan::Bencher) {
+    let (graph, _) = build_lattice();
+    let (start, target) = local_query();
+    let search = BfsToAny::new([target]);
+    bencher.bench_local(|| search.visit(&graph, start).unwrap());
+}
+
+#[divan::bench]
+fn bfs_to_any_local_reused_buffers(bencher: divan::Bencher) {
+    let (graph, _) = build_lattice();
+    let (start, target) = local_query();
+    let search = BfsToAny::new([target]);
+    let mut buffers = BfsBuffers::default();
+    bencher.bench_local(|| {
+        search
+            .visit_with(&mut buffers, &graph, start)
+            .unwrap()
+            .map(|(path, _)| path.len())
     });
 }
 

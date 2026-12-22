@@ -4,12 +4,12 @@ use bergraph::graph_edges::{
 };
 use bergraph::graph_view::GraphView;
 use bergraph::graph_visit::{
-    AStar, AllSimplePaths, ArticulationPoints, BellmanFord, BetweennessCentrality, Bfs, BfsToAny,
-    BiconnectedComponents, BidirectionalSearchBuffers, Bipartite, Bridges, ConnectedComponents,
-    CycleDetection, Dfs, Dijkstra, DijkstraReached, Eccentricity, EulerianTrail, Flooded, MaxFlow,
-    MinimumSpanningTree, MultiSourceBfs, MultiSourceDijkstra, PriorityFlood, PriorityFloodBuffers,
-    Reached, SearchBuffers, StronglyConnectedComponents, TopologicalSort, TransitiveClosure,
-    VisitError,
+    AStar, AllSimplePaths, ArticulationPoints, BellmanFord, BetweennessCentrality, Bfs, BfsBuffers,
+    BfsToAny, BiconnectedComponents, BidirectionalSearchBuffers, Bipartite, Bridges,
+    ConnectedComponents, CycleDetection, Dfs, Dijkstra, DijkstraReached, Eccentricity,
+    EulerianTrail, Flooded, MaxFlow, MinimumSpanningTree, MultiSourceBfs, MultiSourceDijkstra,
+    PriorityFlood, PriorityFloodBuffers, Reached, SearchBuffers, StronglyConnectedComponents,
+    TopologicalSort, TransitiveClosure, VisitError,
 };
 
 #[test]
@@ -1952,4 +1952,155 @@ fn connected_components_ids_and_visit_each_match_visit() {
     });
     assert_eq!(stream_count, count);
     assert_eq!(visited, ids);
+}
+
+/// `side * side` grid with edges both ways between 4-neighbors.
+fn unit_grid(side: usize) -> bergraph::Graph<usize, AdjList<(), u32>> {
+    let mut graph = GraphBuilder::<usize, ()>::new().build();
+    let ids: Vec<_> = (0..side * side).map(|k| graph.add_vertex(k)).collect();
+    for k in 0..side * side {
+        if k % side + 1 < side {
+            graph.edges_mut().add_edge(ids[k], ids[k + 1], ());
+        }
+        if k + side < side * side {
+            graph.edges_mut().add_edge(ids[k], ids[k + side], ());
+        }
+    }
+    graph
+}
+
+#[test]
+fn bfs_buffers_reused_across_visits_and_graphs_give_the_same_results() {
+    let mut buffers = BfsBuffers::default();
+    // The small graph after the large one, then a graph larger than the buffers.
+    for side in [6, 3, 8] {
+        let graph = unit_grid(side);
+        let view = graph.filtered_view(|_, &k| k % 7 != 3, |_| true);
+        let ids: Vec<_> = view.ids().collect();
+        for (i, &start) in ids.iter().enumerate() {
+            let other = ids[(i * 5 + 2) % ids.len()];
+            let third = ids[(i * 3 + 1) % ids.len()];
+
+            assert_eq!(
+                Bfs.visit_with(&mut buffers, &view, start).unwrap(),
+                Bfs.visit(&view, start).unwrap()
+            );
+            for targets in [vec![], vec![other], vec![other, third, other]] {
+                let search = BfsToAny::new(targets);
+                let found = search
+                    .visit_with(&mut buffers, &view, start)
+                    .unwrap()
+                    .map(|(path, target)| (path.to_vec(), target));
+                assert_eq!(found, search.visit(&view, start).unwrap());
+            }
+            let sources = [start, other, start, third];
+            assert_eq!(
+                MultiSourceBfs
+                    .visit_with(&mut buffers, &view, sources)
+                    .unwrap(),
+                MultiSourceBfs.visit(&view, sources).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn bfs_buffers_visits_report_missing_vertices_and_stay_usable() {
+    let graph = unit_grid(2);
+    let a = bergraph::VertexId::new(0);
+    let d = bergraph::VertexId::new(3);
+    let missing = bergraph::VertexId::new(9);
+    let mut buffers = BfsBuffers::default();
+    let error = VisitError::VertexNotFound;
+
+    assert_eq!(Bfs.visit_with(&mut buffers, &graph, missing), Err(error));
+    assert_eq!(
+        Bfs.visit_within(&mut buffers, &graph, missing, 1, |_, _| true),
+        Err(error)
+    );
+    assert_eq!(
+        BfsToAny::new([a]).visit_with(&mut buffers, &graph, missing),
+        Err(error)
+    );
+    // Both fail after marking `a`, which the next visits must not see.
+    assert_eq!(
+        BfsToAny::new([a, missing]).visit_with(&mut buffers, &graph, a),
+        Err(error)
+    );
+    assert_eq!(
+        BfsToAny::new([d])
+            .visit_with(&mut buffers, &graph, a)
+            .unwrap()
+            .map(|(path, target)| (path.len(), target)),
+        Some((3, d))
+    );
+    assert_eq!(
+        MultiSourceBfs.visit_with(&mut buffers, &graph, [a, missing]),
+        Err(error)
+    );
+    assert_eq!(
+        Bfs.visit_with(&mut buffers, &graph, a).unwrap(),
+        Bfs.visit(&graph, a).unwrap()
+    );
+}
+
+#[test]
+fn bfs_buffers_grow_for_edges_past_the_last_vertex() {
+    let mut storage = AdjList::<(), u32>::with_capacity(6);
+    let [a, past] = [0, 5].map(bergraph::VertexId::new);
+    storage.add_edge(a, past, ());
+    let graph = bergraph::Graph::new(vec![()], storage);
+
+    let mut buffers = BfsBuffers::default();
+    assert_eq!(Bfs.visit_with(&mut buffers, &graph, a).unwrap(), [a, past]);
+}
+
+#[test]
+fn bfs_visit_within_covers_exactly_the_radius() {
+    let graph = unit_grid(7);
+    let start = bergraph::VertexId::new(16);
+    let reaching = MultiSourceBfs.visit(&graph, [start]).unwrap();
+    let mut buffers = BfsBuffers::default();
+
+    // Past the farthest vertex and back to 0, over the same buffers.
+    for max_depth in [0, 1, 2, 3, 20, u32::MAX, 0] {
+        let mut within = Vec::new();
+        let found = Bfs.visit_within(&mut buffers, &graph, start, max_depth, |v, depth| {
+            within.push((v, depth));
+            false
+        });
+        assert_eq!(found, Ok(None));
+
+        let expected: Vec<_> = reaching
+            .iter()
+            .map(|&(v, reached)| (v, reached.distance))
+            .filter(|&(_, distance)| distance <= max_depth)
+            .collect();
+        assert_eq!(within, expected);
+    }
+}
+
+#[test]
+fn bfs_visit_within_stops_at_the_nearest_match() {
+    let graph = unit_grid(5);
+    let ids: Vec<_> = graph.ids().collect();
+    let mut buffers = BfsBuffers::default();
+
+    let mut calls = 0;
+    let found = Bfs.visit_within(&mut buffers, &graph, ids[0], 8, |v, _| {
+        calls += 1;
+        v == ids[2] || v == ids[24]
+    });
+    assert_eq!(found, Ok(Some((ids[2], 2))));
+    // `ids[0]`, its two neighbors, and at most the three vertices at depth 2.
+    assert!(calls <= 6, "{calls} calls");
+
+    let too_far = Bfs.visit_within(&mut buffers, &graph, ids[0], 1, |v, _| v == ids[2]);
+    assert_eq!(too_far, Ok(None));
+    let at_start = Bfs.visit_within(&mut buffers, &graph, ids[0], 0, |v, _| v == ids[0]);
+    assert_eq!(at_start, Ok(Some((ids[0], 0))));
+    assert_eq!(
+        Bfs.visit_with(&mut buffers, &graph, ids[0]).unwrap().len(),
+        25
+    );
 }
