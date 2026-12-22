@@ -131,28 +131,6 @@ impl Bfs {
     /// Calls `stop` on each vertex at most `max_depth` edges from `start`, in breadth-first order
     /// with its depth, and returns the first one it accepts: a nearest match.
     ///
-    /// ```
-    /// use bergraph::{GraphBuilder, graph_edges::GraphEdgeStorageMut};
-    /// use bergraph::graph_visit::{Bfs, BfsBuffers};
-    ///
-    /// let mut graph = GraphBuilder::<&str, ()>::new().build();
-    /// let [a, b, c] = ["plain", "plain", "forest"].map(|cell| graph.add_vertex(cell));
-    /// graph.edges_mut().add_edge(a, b, ());
-    /// graph.edges_mut().add_edge(b, c, ());
-    /// let mut buffers = BfsBuffers::default();
-    ///
-    /// let forest = Bfs.visit_within(&mut buffers, &graph, a, 2, |v, _| v == c).unwrap();
-    /// assert_eq!(forest, Some((c, 2)));
-    ///
-    /// let mut in_radius = Vec::new();
-    /// Bfs.visit_within(&mut buffers, &graph, a, 1, |v, _| {
-    ///     in_radius.push(v);
-    ///     false
-    /// })
-    /// .unwrap();
-    /// assert_eq!(in_radius, [a, b]);
-    /// ```
-    ///
     /// # Errors
     ///
     /// [`VisitError::VertexNotFound`] if `start` is not in `view`.

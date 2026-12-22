@@ -107,7 +107,7 @@ assert_eq!(reached, vec![a, b]);
 
 ## Bounded Local Queries
 
-`Bfs::visit_within` stops at a maximum depth or at the first vertex the callback accepts. With a reused `BfsBuffers`, each query costs only the vertices it reaches, whatever the graph size:
+`Bfs::visit_within` stops at a maximum depth or at the first vertex the callback accepts. A reused `BfsBuffers` is not cleared between queries, so on sparse storages a query costs only the vertices and edges it scans, whatever the graph size (`AdjMatrix` scans a full row per vertex):
 
 ```rust
 use bergraph::{
